@@ -6,19 +6,18 @@ import { getSupabaseServerClient } from "@/lib/supabase-server"
 import { ensureSchema } from "@/lib/supabase-migrate"
 import {
   sendTextDM,
-  sendCardDM,
-  sendMediaDM,
   sendSenderAction,
-  replyToComment,
   fetchProfile,
   verifyIdOwnership,
-  sleep,
-  buildFollowGateCard,
 } from "@/lib/instagram-api"
 import { generateAIReply } from "@/lib/ai-reply"
 import { bumpUnlockAttempt, clearUnlockAttempts, unlockKey } from "@/lib/unlock-tracking"
+import { keywordMatches, matchCommentAutomation, matchStoryAutomation, parseContent } from "@/lib/automation-matching"
+import { COMMENT_OWNER_FIELDS, deliverCommentAutomation, isOwnComment } from "@/lib/comment-automation"
+import { sendAutomationResponse, sendFollowGate, verifyFollowStatus } from "@/lib/automation-response"
 
 const WEBHOOK_VERIFY_TOKEN = process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN
+const WEBHOOK_OWNER_FIELDS = `${COMMENT_OWNER_FIELDS},groq_auto_reply_enabled,groq_api_key,ai_context,ai_base_url,ai_model`
 // Meta signs every webhook POST with HMAC-SHA256 of the raw body. Depending on app setup the
 // signing key is the Instagram app secret or the parent Meta app secret, so accept either.
 const APP_SECRETS = [process.env.INSTAGRAM_APP_SECRET, process.env.META_APP_SECRET].filter(
@@ -37,8 +36,6 @@ function isValidSignature(rawBody: string, signatureHeader: string | null): bool
   })
 }
 
-const DEFAULT_PUBLIC_REPLIES = ["Check your DMs! 📥", "Sent! 🔥", "Check inbox! ✨"]
-
 // Max times we'll send the gate card for an unverifiable follow status on a single unlock event.
 // After this, we send a single "couldn't verify your follow" message and stop spamming the user.
 const UNLOCK_GATE_MAX_ATTEMPTS = 3
@@ -55,123 +52,12 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ error: "Invalid token" }, { status: 403 })
 }
 
-// ============================================================
-// Content parsing — response_content may be object or JSON string
-// ============================================================
-function parseContent(raw: any) {
-  if (!raw) return {}
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw)
-    } catch {
-      return { message: raw }
-    }
-  }
-  return raw
-}
-
-function pickRandom<T>(arr: T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)]
-}
-
-function keywordMatches(triggerValue: string, text: string): boolean {
-  return triggerValue
-    .split(",")
-    .map((k: string) => k.trim())
-    .filter(Boolean)
-    .some((k: string) => {
-      try {
-        return new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)
-      } catch {
-        return text.includes(k.toLowerCase())
-      }
-    })
-}
-
-// ============================================================
-// Unified response sender — handles text, card, media, quick
-// replies, typing indicators, and human-like delays.
-// ============================================================
-async function sendAutomationResponse(
-  token: string,
-  recipient: { id?: string; comment_id?: string },
-  content: any,
-  opts: { skipTyping?: boolean } = {},
-) {
-  const delaySeconds = Number(content.delay_seconds) || 0
-  const useTyping = content.typing_indicator === true && recipient.id && !opts.skipTyping
-
-  if (useTyping) await sendSenderAction(token, recipient.id!, "typing_on")
-  if (delaySeconds > 0) await sleep(delaySeconds * 1000)
-
-  const quickReplies = Array.isArray(content.quick_replies)
-    ? content.quick_replies
-        .filter((q: any) => q?.title)
-        .map((q: any) => ({ title: q.title, payload: q.payload || `QR_${q.title.toUpperCase().replace(/\s+/g, "_")}` }))
-    : undefined
-
-  let result
-  if (content.media?.url) {
-    result = await sendMediaDM(token, recipient, content.media.type || "image", content.media.url)
-    if (result.ok && content.message) {
-      result = await sendTextDM(token, recipient, content.message, quickReplies)
-    }
-  } else if (content.card) {
-    result = await sendCardDM(token, recipient, content.card)
-  } else if (content.message) {
-    result = await sendTextDM(token, recipient, content.message, quickReplies)
-  } else {
-    result = { ok: false, error: "empty content" }
-  }
-
-  if (useTyping) await sendSenderAction(token, recipient.id!, "typing_off")
-  return result
-}
-
 function responsePreviewText(content: any): string {
+  if (content.text_buttons?.text) return content.text_buttons.text
   if (content.message) return content.message
   if (content.card) return `[Card] ${content.card.title}`
   if (content.media?.url) return `[${content.media.type || "media"}]`
   return "[automation]"
-}
-
-// ============================================================
-// Instagram API Helper: Verifies actual follow status
-// API: GET https://graph.instagram.com/v21.0/{recipientId}?fields=is_user_follow_business
-// Returns:
-//   { follows: true, error: undefined }  → confirmed following
-//   { follows: false, error: undefined } → confirmed NOT following
-//   { follows: null, error: 'auth' } → auth/permission failure (401, 403) — fail CLOSED
-//   { follows: null, error: 'transient' } → transient failure (5xx, timeout) — fail OPEN
-// ============================================================
-async function verifyFollowStatus(igScopedId: string, pageAccessToken: string): Promise<{ follows: boolean | null; error?: 'auth' | 'transient' }> {
-  try {
-    const url = `https://graph.instagram.com/v21.0/${igScopedId}?fields=is_user_follow_business&access_token=${pageAccessToken}`
-    // 5s timeout -- Graph API is fast, anything longer means trouble
-    const response = await fetch(url, { signal: AbortSignal.timeout(5000) })
-    if (!response.ok) {
-      const errorText = await response.text()
-      console.error(`[webhook] Follow status check failed: ${response.status} ${errorText}`)
-      // Distinguish auth failures (fail closed) from transient (fail open)
-      if (response.status === 401 || response.status === 403) {
-        return { follows: null, error: 'auth' }
-      }
-      // 5xx, 429, network timeout, etc. → transient, fail open
-      return { follows: null, error: 'transient' }
-    }
-    const data = await response.json()
-    const follows = data.is_user_follow_business === true
-    console.log(`[webhook] Follow check for ${igScopedId}: is_user_follow_business=${data.is_user_follow_business} => ${follows ? "FOLLOWS" : "NOT FOLLOWING"}`)
-    return { follows, error: undefined }
-  } catch (error: any) {
-    console.error("[webhook] Error checking follow status:", error)
-    // AbortSignal.timeout throws AbortError/TimeoutError -- both are transient
-    if (error?.name === "AbortError" || error?.name === "TimeoutError") {
-      return { follows: null, error: 'transient' }
-    }
-    // Network error → transient, fail open
-    return { follows: null, error: 'transient' }
-  }
 }
 
 // Unlock-attempt counter is in lib/unlock-tracking.ts -- uses Supabase
@@ -204,20 +90,18 @@ export async function POST(request: NextRequest) {
     const supabase = await getSupabaseServerClient()
 
     for (const entry of body.entry) {
-      // Skip pure system events (echo / read / delivery)
-      if (entry.messaging) {
-        const isSystemEvent = entry.messaging.every(
-          (event: any) => event.read || event.delivery || (event.message && event.message.is_echo),
-        )
-        if (isSystemEvent) continue
-      }
+      const events = Array.isArray(entry.messaging) ? entry.messaging : []
+      const messaging = events.filter(
+        (event: any) => event?.sender?.id && event.recipient?.id && !event.read && !event.delivery && !event.message?.is_echo,
+      )
+      if (!messaging.length && !entry.changes?.length) continue
 
       const webhookId = entry.id
 
       // ---------- User resolution: direct, payload fallback, token verify ----------
       let { data: user } = await supabase
         .from("users")
-        .select("*")
+        .select(WEBHOOK_OWNER_FIELDS)
         .or(`business_account_id.eq.${webhookId},page_id.eq.${webhookId}`)
         .single()
 
@@ -228,16 +112,14 @@ export async function POST(request: NextRequest) {
             if (change.value?.media?.owner?.id) candidateIds.add(String(change.value.media.owner.id))
           }
         }
-        if (entry.messaging) {
-          for (const event of entry.messaging) {
-            if (event.recipient?.id) candidateIds.add(String(event.recipient.id))
-          }
+        for (const event of events) {
+          if (event?.recipient?.id) candidateIds.add(String(event.recipient.id))
         }
         for (const candidateId of candidateIds) {
           if (candidateId === webhookId) continue
           const { data: fallbackUser } = await supabase
             .from("users")
-            .select("*")
+            .select(WEBHOOK_OWNER_FIELDS)
             .or(`business_account_id.eq.${candidateId},page_id.eq.${candidateId}`)
             .single()
           if (fallbackUser) {
@@ -249,7 +131,7 @@ export async function POST(request: NextRequest) {
       }
 
       if (!user) {
-        const { data: allUsers } = await supabase.from("users").select("*")
+        const { data: allUsers } = await supabase.from("users").select(WEBHOOK_OWNER_FIELDS)
         if (allUsers) {
           for (const candidate of allUsers) {
             if (!candidate.access_token) continue
@@ -272,239 +154,51 @@ export async function POST(request: NextRequest) {
         .select("*")
         .eq("user_id", user.id)
         .eq("is_active", true)
+        .order("created_at", { ascending: false })
 
       if (!automations?.length) continue
 
-      // ============================================================
-      //  PART A: COMMENTS
-      // ============================================================
-      if (entry.changes) {
-        for (const change of entry.changes) {
-          if (change.field !== "comments" || !change.value?.text) continue
+      for (const change of entry.changes || []) {
+        const value = change.value
+        if (change.field !== "comments" || !value?.text || !value.id || !value.media?.id) continue
+        const comment = { id: String(value.id), text: value.text, from: value.from }
+        if (value.from?.id === webhookId || isOwnComment(user, comment)) continue
+        const match = matchCommentAutomation(automations, String(value.media.id), comment.text)
+        if (!match || (value.parent_id && parseContent(match.response_content).include_replies !== true)) continue
 
-          const commentId = change.value.id
-          const commentText = change.value.text.toLowerCase().trim()
-          const senderId = change.value.from.id
-          const mediaId = change.value.media.id
-          const parentId = change.value.parent_id || null
-
-          if (senderId === webhookId || senderId === user.business_account_id || senderId === user.page_id) continue
-
-          const commentAutomations = automations.filter((a: any) => a.trigger_source === "comment")
-
-          // Priority: specific post reply-all → specific post keyword → global keyword
-          let match = commentAutomations.find(
-            (a: any) => a.specific_media_id === mediaId && a.trigger_type === "reply_all",
-          )
-          if (!match) {
-            match = commentAutomations.find(
-              (a: any) =>
-                a.specific_media_id === mediaId &&
-                a.trigger_type === "keyword" &&
-                keywordMatches(a.trigger_value, commentText),
-            )
-          }
-          if (!match) {
-            match = commentAutomations.find(
-              (a: any) =>
-                !a.specific_media_id &&
-                a.trigger_type === "keyword" &&
-                keywordMatches(a.trigger_value, commentText),
-            )
-          }
-          if (!match) continue
-
-                    const content = parseContent(match.response_content)
-
-                    // Skip nested replies unless user opted in
-                    if (parentId && content.include_replies !== true) continue
-
-                    console.log(`[webhook] ✅ Comment match: "${match.name}"`)
-
-                    // reply_mode: 'both' (default) | 'dm_only' | 'public_only'
-                    const replyMode = content.reply_mode || "both"
-
-                    // Helper: pick a public reply from user's rotation list (with defaults fallback)
-                    const getPublicReply = (): string => {
-                      const pool: string[] =
-                        Array.isArray(content.public_replies) && content.public_replies.filter(Boolean).length > 0
-                          ? content.public_replies.filter(Boolean)
-                          : DEFAULT_PUBLIC_REPLIES
-                      return pickRandom(pool)
-                    }
-
-                    // ===== FOLLOWER GATE FOR COMMENTS =====
-                    // The gate card is delivered as a *private reply* to the comment. recipient.id
-                    // alone won't open a DM with someone who has never messaged the account; private
-                    // replies to a comment need comment_id.
-                    if (content.check_follow === true) {
-                      const followResult = await verifyFollowStatus(senderId, user.access_token)
-
-                      if (followResult.follows === true) {
-                        console.log(`[webhook] ✅ Comment follower gate: @${senderId} follows @${user.username} — sending content`)
-                        if (replyMode !== "dm_only") {
-                          await replyToComment(user.access_token, commentId, getPublicReply())
-                        }
-                        if (replyMode !== "public_only") {
-                          await sendAutomationResponse(
-                            user.access_token,
-                            { comment_id: commentId },
-                            content,
-                            { skipTyping: true },
-                          )
-                        }
-                      } else if (followResult.follows === false) {
-                        console.log(`[webhook] 🔒 Comment follower gate: @${senderId} doesn't follow @${user.username}`)
-                        if (replyMode !== "dm_only") {
-                          await replyToComment(user.access_token, commentId, getPublicReply())
-                        }
-                        if (replyMode !== "public_only") {
-                          await sendCardDM(
-                            user.access_token,
-                            { comment_id: commentId },
-                            buildFollowGateCard({ username: user.username, ruleId: match.id }),
-                          )
-                        }
-                      } else {
-                        // null → unverifiable. Distinguish auth vs transient.
-                        const isAuthError = followResult.error === 'auth'
-                        if (isAuthError) {
-                          // Auth/permission failure — fail CLOSED: send gate card
-                          console.warn(`[webhook] ⚠️ Comment follower gate auth failure for @${senderId}; sending gate`)
-                          if (replyMode !== "dm_only") {
-                            await replyToComment(user.access_token, commentId, getPublicReply())
-                          }
-                          if (replyMode !== "public_only") {
-                            await sendCardDM(
-                              user.access_token,
-                              { comment_id: commentId },
-                              buildFollowGateCard({ username: user.username, ruleId: match.id }),
-                            )
-                          }
-                        } else {
-                          // Transient failure — fail OPEN: deliver content (with public reply if allowed)
-                          console.warn(`[webhook] ⚠️ Comment follower gate transient failure for @${senderId}; failing open`)
-                          if (replyMode !== "dm_only") {
-                            await replyToComment(user.access_token, commentId, getPublicReply())
-                          }
-                          if (replyMode !== "public_only") {
-                            await sendAutomationResponse(
-                              user.access_token,
-                              { comment_id: commentId },
-                              content,
-                              { skipTyping: true },
-                            )
-                          }
-                        }
-                      }
-                    } else {
-                      // No follower check required — send normally
-                      if (replyMode !== "dm_only") {
-                        await replyToComment(user.access_token, commentId, getPublicReply())
-                      }
-                      if (replyMode !== "public_only") {
-                        await sendAutomationResponse(
-                          user.access_token,
-                          { comment_id: commentId },
-                          content,
-                          { skipTyping: true },
-                        )
-                      }
-                    }
+        try {
+          await deliverCommentAutomation(supabase, user, match, comment)
+        } catch (error) {
+          console.error("[webhook] Comment delivery failed", error)
         }
       }
 
-      // ============================================================
-      //  PART A.5: STORY AUTOMATIONS (mention / reaction / reply)
-      // ============================================================
-      if (entry.messaging) {
-        for (const event of entry.messaging) {
-          const senderId = event.sender.id
-          const recipientId = event.recipient.id
-          if (event.read || event.delivery || event.message?.is_echo || senderId === recipientId) continue
+      const handledStoryEvents = new Set()
+      for (const event of messaging) {
+        const senderId = event.sender.id
+        if ([event.recipient.id, webhookId, user.business_account_id, user.page_id].includes(senderId)) continue
+        const match = matchStoryAutomation(automations, event)
+        if (!match) continue
+        handledStoryEvents.add(event)
 
-          const storyAutomations = automations.filter((a: any) => a.trigger_source === "story")
-          if (storyAutomations.length === 0) continue
-
-          let match = null
-          let storyMediaId: string | null = null
-
-          if (event.message?.attachments?.[0]?.type === "story_mention") {
-            storyMediaId = event.message.attachments[0].payload?.url || null
-            match = storyAutomations.find(
-              (a: any) => a.trigger_type === "mention" && (!a.specific_media_id || a.specific_media_id === storyMediaId),
-            )
-          } else if (event.reaction) {
-            const reactionEmoji = event.reaction.emoji
-            storyMediaId = event.reaction.mid || null
-            match = storyAutomations.find((a: any) => {
-              if (a.trigger_type !== "reaction") return false
-              if (a.specific_media_id && a.specific_media_id !== storyMediaId) return false
-              const triggers = a.trigger_value?.split(",").map((t: string) => t.trim()) || []
-              if (triggers.length > 0 && triggers[0] !== "ALL" && triggers[0] !== "ALL_REACTIONS" && triggers[0] !== "") {
-                return triggers.includes(reactionEmoji)
-              }
-              return true
-            })
-          } else if (event.message?.reply_to?.story) {
-            const messageText = event.message.text || ""
-            storyMediaId = event.message.reply_to.story.id || null
-            match = storyAutomations.find((a: any) => {
-              if (a.trigger_type !== "reply") return false
-              if (a.specific_media_id && a.specific_media_id !== storyMediaId) return false
-              const triggers = a.trigger_value?.split(",").map((t: string) => t.trim()) || []
-              if (
-                triggers.length > 0 &&
-                triggers[0] !== "ALL" &&
-                triggers[0] !== "ALL_MENTIONS" &&
-                triggers[0] !== ""
-              ) {
-                return keywordMatches(a.trigger_value, messageText)
-              }
-              return true
-            })
+        const content = parseContent(match.response_content)
+        const recipient = { id: senderId }
+        if (content.check_follow === true) {
+          const follow = await verifyFollowStatus(senderId, user.access_token)
+          if (follow.follows === false || follow.error === "auth") {
+            await sendFollowGate(user.access_token, recipient, content, { username: user.username, ruleId: match.id })
+            continue
           }
-
-          if (match) {
-                                          console.log(`[webhook] ✨ Story match: "${match.name}"`)
-                                          const content = parseContent(match.response_content)
-
-                                          if (content.check_follow === true) {
-                                            const followResult = await verifyFollowStatus(senderId, user.access_token)
-
-                                            if (followResult.follows === true) {
-                                              console.log(`[webhook] ✅ Story follower gate: @${senderId} follows @${user.username} — sending content`)
-                                              await sendAutomationResponse(user.access_token, { id: senderId }, content)
-                                            } else if (followResult.follows === false) {
-                                              console.log(`[webhook] 🔒 Story follower gate: @${senderId} doesn't follow @${user.username}`)
-                                              await sendCardDM(user.access_token, { id: senderId }, buildFollowGateCard({ username: user.username, ruleId: match.id }))
-                                            } else {
-                                              // null → unverifiable. Distinguish auth vs transient.
-                                              const isAuthError = followResult.error === 'auth'
-                                              if (isAuthError) {
-                                                // Auth failure — fail CLOSED: send gate
-                                                console.warn(`[webhook] ⚠️ Story follower gate auth failure for @${senderId}; sending gate`)
-                                                await sendCardDM(user.access_token, { id: senderId }, buildFollowGateCard({ username: user.username, ruleId: match.id }))
-                                              } else {
-                                                // Transient failure — fail OPEN: deliver content
-                                                console.warn(`[webhook] ⚠️ Story follower gate transient failure for @${senderId}; failing open`)
-                                                await sendAutomationResponse(user.access_token, { id: senderId }, content)
-                                              }
-                                            }
-                                          } else {
-                                            // No follower check required — send normally
-                                            await sendAutomationResponse(user.access_token, { id: senderId }, content)
-                                          }
-                                        }
         }
+        await sendAutomationResponse(user.access_token, recipient, content)
       }
 
       // ============================================================
       //  PART B: DIRECT MESSAGES
       // ============================================================
-      if (entry.messaging) {
-        for (const event of entry.messaging) {
-          if (event.read || event.delivery || event.reaction || event.message?.is_echo) continue
+      if (messaging.length) {
+        for (const event of messaging) {
+          if (event.reaction) continue
 
           const senderId = event.sender.id
           if (senderId === webhookId || senderId === user.business_account_id || senderId === user.page_id) continue
@@ -582,6 +276,7 @@ export async function POST(request: NextRequest) {
 
           try {
           // ---------- Match automation ----------
+                    if (handledStoryEvents.has(event)) continue
                     const dmAutomations = automations.filter((a: any) => a.trigger_source === "dm" || !a.trigger_source)
                     let match = null
 
@@ -607,14 +302,21 @@ export async function POST(request: NextRequest) {
                         // Quick reply payloads can also match keyword rules
                         if (!match) {
                           match = dmAutomations.find(
-                            (a) => a.trigger_type === "keyword" && keywordMatches(a.trigger_value, triggerValue.toLowerCase()),
+                            (a) => a.trigger_type === "keyword" && keywordMatches(a.trigger_value, triggerValue.toLowerCase(), false),
                           )
                         }
                       }
                     } else {
                       match = dmAutomations.find(
-                        (a) => a.trigger_type === "keyword" && keywordMatches(a.trigger_value, triggerValue),
+                        (a) => a.trigger_type === "keyword" && keywordMatches(a.trigger_value, triggerValue, false),
                       )
+                      const isStoryMessage = event.message?.reply_to?.story
+                        || event.message?.attachments?.some((attachment: { type?: string }) => attachment.type === "story_mention")
+                      if (!match && !isStoryMessage) {
+                        match = dmAutomations.find(
+                          (a) => a.trigger_type === "keyword" && keywordMatches(a.trigger_value, triggerValue),
+                        )
+                      }
                     }
 
                     if (!match) {
@@ -702,7 +404,7 @@ export async function POST(request: NextRequest) {
                         } else if (followResult.follows === false) {
                           await clearUnlockAttempts(attemptKey)
                           console.log(`[webhook] ❌ DM unlock rejected: @${senderId} still doesn't follow`)
-                          const result = await sendCardDM(user.access_token, { id: senderId }, buildFollowGateCard({ username: user.username, ruleId: match.id, title: "❌ Not Following Yet!", subtitle: `We couldn't verify your follow. Please follow @${user.username} and click the button again.` }))
+                          const result = await sendFollowGate(user.access_token, { id: senderId }, content, { username: user.username, ruleId: match.id, title: "❌ Not Following Yet!", subtitle: `We couldn't verify your follow. Please follow @${user.username} and click the button again.` }, true)
                           const conv = await incomingSaved
                           if (result?.ok && conv) {
                             try {
@@ -748,7 +450,7 @@ export async function POST(request: NextRequest) {
                                                     }
                                                   } else {
                                                     console.warn(`[webhook] ⚠️ DM unlock unverifiable (attempt ${attempts}/${UNLOCK_GATE_MAX_ATTEMPTS}) for @${senderId}`)
-                                                    const result = await sendCardDM(user.access_token, { id: senderId }, buildFollowGateCard({ username: user.username, ruleId: match.id, subtitle: `Please follow @${user.username} to see this!` }))
+                                                    const result = await sendFollowGate(user.access_token, { id: senderId }, content, { username: user.username, ruleId: match.id, subtitle: `Please follow @${user.username} to see this!` }, true)
                                                     const conv = await incomingSaved
                                                     if (result?.ok && conv) {
                                                       try {
@@ -794,7 +496,7 @@ export async function POST(request: NextRequest) {
                         } else if (followResult.follows === false) {
                           await clearUnlockAttempts(attemptKey)
                           console.log(`[webhook] 🔒 DM follower gate: @${senderId} doesn't follow @${user.username}`)
-                          const result = await sendCardDM(user.access_token, { id: senderId }, buildFollowGateCard({ username: user.username, ruleId: match.id, subtitle: `Please follow @${user.username} to see this!` }))
+                          const result = await sendFollowGate(user.access_token, { id: senderId }, content, { username: user.username, ruleId: match.id, subtitle: `Please follow @${user.username} to see this!` })
                           const conv = await incomingSaved
                           if (result?.ok && conv) {
                             try {
@@ -818,7 +520,7 @@ export async function POST(request: NextRequest) {
                           const isAuthError = followResult.error === 'auth'
                           if (isAuthError) {
                             console.warn(`[webhook] ⚠️ DM follower gate auth failure for @${senderId}; sending gate`)
-                            const result = await sendCardDM(user.access_token, { id: senderId }, buildFollowGateCard({ username: user.username, ruleId: match.id, title: "❌ Verification Failed", subtitle: `We can't verify your follow status. Please follow @${user.username} and try again.` }))
+                            const result = await sendFollowGate(user.access_token, { id: senderId }, content, { username: user.username, ruleId: match.id, title: "❌ Verification Failed", subtitle: `We can't verify your follow status. Please follow @${user.username} and try again.` })
                             const conv = await incomingSaved
                             if (result?.ok && conv) {
                               try {

@@ -22,6 +22,7 @@ export interface QuickReply {
 export interface SendResult {
   ok: boolean
   id?: string
+  status?: number
   error?: any
 }
 
@@ -36,7 +37,7 @@ async function post(path: string, token: string, body: any): Promise<SendResult>
     const json = await res.json()
     if (!res.ok || json.error) {
       console.error(`[ig-api] ${path} failed:`, JSON.stringify(json.error))
-      return { ok: false, error: json.error || `HTTP ${res.status}` }
+      return { ok: false, status: res.status, error: json.error || `HTTP ${res.status}` }
     }
     return { ok: true, id: json.id || json.message_id }
   } catch (e) {
@@ -65,25 +66,33 @@ export function buildCardAttachment(card: IGCard) {
   }
 }
 
-/**
- * Build the follower-gate card shown to non-followers. Centralized so the
- * comment, story, and DM branches all share the same copy and the same
- * `as const` button types — preserving the `"web_url"` / `"postback"`
- * literal types that `IGButton` requires.
- */
+/** Build the follower gate shared by comment, story, and DM automations. */
 export function buildFollowGateCard(params: {
   username: string
   ruleId: string
   title?: string
   subtitle?: string
+  buttonLabel?: string
+  linkLabel?: string
+  showLink?: boolean
 }): IGCard {
+  const buttons: IGButton[] = []
+  if (params.showLink !== false) {
+    buttons.push({
+      type: "web_url",
+      url: `https://instagram.com/${params.username}`,
+      title: params.linkLabel?.trim().slice(0, 20) || "Follow",
+    })
+  }
+  buttons.push({
+    type: "postback",
+    title: params.buttonLabel?.trim().slice(0, 20) || "I Followed! ✅",
+    payload: `UNLOCK_CONTENT_${params.ruleId}`,
+  })
   return {
     title: params.title ?? "Before you lose me",
     subtitle: params.subtitle ?? `Follow @${params.username} to unlock this content!`,
-    buttons: [
-      { type: "web_url", url: `https://instagram.com/${params.username}`, title: "Follow" },
-      { type: "postback", title: "I Followed! ✅", payload: `UNLOCK_CONTENT_${params.ruleId}` },
-    ],
+    buttons,
   }
 }
 
@@ -110,6 +119,42 @@ export async function sendCardDM(
   card: IGCard,
 ): Promise<SendResult> {
   return post("me/messages", token, { recipient, message: buildCardAttachment(card) })
+}
+
+export async function sendButtonDM(
+  token: string,
+  recipient: { id?: string; comment_id?: string },
+  text: string,
+  buttons: IGButton[],
+): Promise<SendResult> {
+  const templateButtons = buttons.flatMap<IGButton>((button) => {
+    const title = typeof button?.title === "string" ? button.title.trim().slice(0, 20) : ""
+    if (!title) return []
+    if (button.type === "web_url" && typeof button.url === "string" && URL.canParse(button.url)) {
+      const url = new URL(button.url)
+      if (url.protocol === "https:" || url.protocol === "http:") {
+        return [{ type: button.type, title, url: url.href }]
+      }
+    }
+    if (button.type === "postback" && typeof button.payload === "string" && button.payload.trim()) {
+      return [{ type: button.type, title, payload: button.payload.trim().slice(0, 1000) }]
+    }
+    return []
+  }).slice(0, 3)
+
+  if (!text.trim() || !templateButtons.length || (!recipient.id && !recipient.comment_id)) {
+    return { ok: false, error: "A button message requires a recipient, text, and at least one valid button" }
+  }
+
+  return post("me/messages", token, {
+    recipient,
+    message: {
+      attachment: {
+        type: "template",
+        payload: { template_type: "button", text: text.slice(0, 640), buttons: templateButtons },
+      },
+    },
+  })
 }
 
 export async function sendMediaDM(

@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSupabaseServerClient } from "@/lib/supabase-server"
+import { setInstagramSession } from "@/lib/instagram-session"
 
 /**
  * POST /api/instagram/test-login
@@ -43,16 +44,7 @@ export async function POST(request: NextRequest) {
       userId: TEST_USER_ID,
     })
 
-    response.cookies.set(
-      "insta_session",
-      JSON.stringify({ username: TEST_USERNAME, userId: TEST_USER_ID }),
-      {
-        path: "/",
-        maxAge: 60 * 24 * 60 * 60,
-        sameSite: "lax",
-        secure: false,
-      }
-    )
+    setInstagramSession(response, TEST_USER_ID, 60 * 24 * 60 * 60)
 
     return response
   } catch (error: any) {

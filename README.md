@@ -416,6 +416,12 @@ https://your-domain.com/api/instagram/webhook
 
 ---
 
+### Recover missed comment replies
+
+For an active keyword automation on selected posts or reels, open **Review past comments** to view eligible comments from the last seven days and send individual private replies. Existing dashboard sessions need one fresh Instagram sign-in after the update so the server can verify account ownership.
+
+To enable scheduled recovery, set `CRON_SECRET` on your deployment and add the same GitHub Actions secret. Set the repository variable `COMMENT_SWEEP_URL` to your deployed app's base URL. The included workflow checks every five minutes for missed comments posted after an active keyword automation was created. Webhooks, scheduled recovery, and manual replies share delivery records in `webhook_events` from the existing Supabase schema.
+
 ## 🧪 Testing Checklist
 
 Before going live, test these flows:

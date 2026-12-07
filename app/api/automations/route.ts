@@ -1,10 +1,21 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSupabaseServerClient } from "@/lib/supabase-server"
+import { getInstagramSession } from "@/lib/instagram-session"
+import { parseAutomationPosts } from "@/lib/automation-posts"
+
+function unauthorized() {
+  return NextResponse.json({ error: "Sign in to Instagram again to manage automations." }, { status: 401 })
+}
+
+function readJson(request: NextRequest) {
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return null
+  return request.json().catch(() => null)
+}
 
 export async function GET(request: NextRequest) {
   try {
-    const userId = request.nextUrl.searchParams.get("userId")
-    if (!userId) return NextResponse.json({ error: "Missing userId" }, { status: 400 })
+    const userId = getInstagramSession(request)
+    if (!userId || request.nextUrl.searchParams.get("userId") !== userId) return unauthorized()
 
     const supabase = await getSupabaseServerClient()
 
@@ -25,8 +36,13 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const owner = getInstagramSession(request)
+  if (!owner) return unauthorized()
   try {
-    const { userId, name, trigger_source, trigger_type, trigger_value, content, specific_media_id } = await request.json()
+    const body = await readJson(request)
+    if (!body) return NextResponse.json({ error: "Expected a JSON request." }, { status: 400 })
+    const { userId, name, trigger_source, trigger_type, trigger_value, content, specific_media_id } = body
+    if (userId !== owner) return unauthorized()
 
     if (!userId || !name || !trigger_value || !content || !trigger_source) {
       return NextResponse.json({ error: "Missing fields" }, { status: 400 })
@@ -35,6 +51,13 @@ export async function POST(request: NextRequest) {
     // Validate trigger_source
     if (!['comment', 'dm', 'story'].includes(trigger_source)) {
       return NextResponse.json({ error: "Invalid trigger source" }, { status: 400 })
+    }
+
+    let postIds: string | null
+    try {
+      postIds = parseAutomationPosts(specific_media_id)
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 })
     }
 
     const supabase = await getSupabaseServerClient()
@@ -56,7 +79,7 @@ export async function POST(request: NextRequest) {
         response_type: "pro",
         response_content: content,
         is_active: true,
-        specific_media_id: specific_media_id || null,
+        specific_media_id: postIds,
       })
       .select()
       .single()
@@ -70,11 +93,13 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const owner = getInstagramSession(request)
+  if (!owner) return unauthorized()
   try {
     const id = request.nextUrl.searchParams.get("id")
     if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 })
     const supabase = await getSupabaseServerClient()
-    const { error } = await supabase.from("automations").delete().eq("id", id)
+    const { error } = await supabase.from("automations").delete().eq("id", id).eq("user_id", owner)
     if (error) throw error
     return NextResponse.json({ success: true })
   } catch (error) {
@@ -84,8 +109,12 @@ export async function DELETE(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  const owner = getInstagramSession(request)
+  if (!owner) return unauthorized()
   try {
-    const { id, name, trigger_source, trigger_type, trigger_value, content, specific_media_id } = await request.json()
+    const body = await readJson(request)
+    if (!body) return NextResponse.json({ error: "Expected a JSON request." }, { status: 400 })
+    const { id, name, trigger_source, trigger_type, trigger_value, content, specific_media_id } = body
 
     if (!id || !name || !trigger_value || !content) {
       return NextResponse.json({ error: "Missing fields" }, { status: 400 })
@@ -96,6 +125,13 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "Invalid trigger source" }, { status: 400 })
     }
 
+    let postIds: string | null
+    try {
+      postIds = parseAutomationPosts(specific_media_id)
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+    }
+
     const supabase = await getSupabaseServerClient()
 
     const updateData: any = {
@@ -103,7 +139,7 @@ export async function PUT(request: NextRequest) {
       trigger_type: trigger_type || "keyword",
       trigger_value: trigger_value.toLowerCase(),
       response_content: content,
-      specific_media_id: specific_media_id || null,
+      specific_media_id: postIds,
     }
 
     // Only update trigger_source if provided
@@ -115,6 +151,7 @@ export async function PUT(request: NextRequest) {
       .from("automations")
       .update(updateData)
       .eq("id", id)
+      .eq("user_id", owner)
       .select()
       .single()
 
@@ -127,8 +164,12 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const owner = getInstagramSession(request)
+  if (!owner) return unauthorized()
   try {
-    const { id, is_active, action } = await request.json()
+    const body = await readJson(request)
+    if (!body) return NextResponse.json({ error: "Expected a JSON request." }, { status: 400 })
+    const { id, is_active, action } = body
     if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 })
 
     const supabase = await getSupabaseServerClient()
@@ -138,6 +179,7 @@ export async function PATCH(request: NextRequest) {
         .from("automations")
         .select("*")
         .eq("id", id)
+        .eq("user_id", owner)
         .single()
       if (fetchError || !original) return NextResponse.json({ error: "Not found" }, { status: 404 })
 
@@ -159,6 +201,7 @@ export async function PATCH(request: NextRequest) {
       .from("automations")
       .update({ is_active })
       .eq("id", id)
+      .eq("user_id", owner)
       .select()
       .single()
 

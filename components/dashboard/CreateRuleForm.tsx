@@ -9,7 +9,8 @@ import {
   Globe
 } from "lucide-react"
 import { TagInput } from "@/components/ui/tag-input"
-import type { ProButton, QuickReplyOption, Automation } from "@/lib/types"
+import type { ProButton, QuickReplyOption, Automation, ResponseContent } from "@/lib/types"
+import { automationPostIds, MAX_AUTOMATION_POSTS } from "@/lib/automation-posts"
 import { toast } from "sonner"
 
 /* ============================================================
@@ -39,11 +40,11 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
   /* ---------- WHEN ---------- */
   const [triggers, setTriggers] = useState<string[]>([])
   const [storyTriggerType, setStoryTriggerType] = useState<"mention" | "reaction" | "reply">("mention")
-  const [selectedReel, setSelectedReel] = useState<any | null>(null)
-  const [hasSelectedReelOption, setHasSelectedReelOption] = useState<boolean>(false)
+  const [selectedPostIds, setSelectedPostIds] = useState<string[] | null>(null)
+  const hasSelectedReelOption = selectedPostIds !== null
 
   /* ---------- THEN ---------- */
-  const [type, setType] = useState<"text" | "card" | "media">("text")
+  const [type, setType] = useState<"text" | "buttons" | "card" | "media">("text")
   const [messageText, setMessageText] = useState("")
   const [cardTitle, setCardTitle] = useState("")
   const [cardSubtitle, setCardSubtitle] = useState("")
@@ -61,6 +62,11 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
   /* ---------- EXTRAS ---------- */
   const [name, setName] = useState("")
   const [checkFollow, setCheckFollow] = useState(false)
+  const [gateText, setGateText] = useState("")
+  const [notFollowText, setNotFollowText] = useState("")
+  const [gateButtonLabel, setGateButtonLabel] = useState("")
+  const [gateLinkLabel, setGateLinkLabel] = useState("")
+  const [gateShowLink, setGateShowLink] = useState(true)
   const [delaySeconds, setDelaySeconds] = useState(0)
   const [typingIndicator, setTypingIndicator] = useState(false)
 
@@ -103,6 +109,10 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
 
     if (content.media?.url) {
       setType("media"); setMediaUrl(content.media.url); setMediaType(content.media.type || "image"); setMessageText(content.message || "")
+    } else if (content.text_buttons) {
+      setType("buttons")
+      setMessageText(content.text_buttons.text || "")
+      setButtons((content.text_buttons.buttons || []).map((button: Omit<ProButton, "id">, i: number) => ({ ...button, id: `button-${i}` })))
     } else if (content.card) {
       setType("card"); setCardTitle(content.card.title || ""); setCardSubtitle(content.card.subtitle || ""); setCardImage(content.card.image_url || "")
       setButtons((content.card.buttons || []).map((b: any, i: number) => ({ id: `${Date.now()}_${i}`, ...b })))
@@ -114,15 +124,15 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
     setPublicReplies(content.public_replies || [])
     setIncludeReplies(content.include_replies === true)
     setCheckFollow(content.check_follow === true)
+    setGateText(content.gate_text || "")
+    setNotFollowText(content.not_follow_text || "")
+    setGateButtonLabel(content.gate_button_label || "")
+    setGateLinkLabel(content.gate_link_label || "")
+    setGateShowLink(content.gate_show_follow_link !== false)
     setDelaySeconds(Number(content.delay_seconds) || 0)
     setTypingIndicator(content.typing_indicator === true)
     
-    if (editRule.specific_media_id) {
-      setSelectedReel({ id: editRule.specific_media_id, caption: "Selected post" })
-      setHasSelectedReelOption(true)
-    } else {
-      setHasSelectedReelOption(false)
-    }
+    setSelectedPostIds(automationPostIds(editRule.specific_media_id))
   }, [editRule])
 
   /* Auto name */
@@ -130,10 +140,21 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
     if (name || isEditing) return
     const isReplyAll = triggerSource === "comment" && triggers.length === 0
     if (isReplyAll) setName("Reply to every comment")
+    else if (triggers[0] === "*") setName(`Reply to every ${triggerSource === "dm" ? "DM" : triggerSource === "comment" ? "comment" : "story reply"}`)
     else if (triggers.length > 0) setName(`Reply to "${triggers[0]}"`)
   }, [triggers, name, isEditing, triggerSource])
 
   /* ---------- helpers ---------- */
+  const togglePost = (id: string) => {
+    const ids = selectedPostIds || []
+    if (ids.includes(id)) {
+      const remaining = ids.filter((selectedId) => selectedId !== id)
+      setSelectedPostIds(remaining.length ? remaining : null)
+    } else if (ids.length < MAX_AUTOMATION_POSTS) {
+      setSelectedPostIds([...ids, id])
+    }
+  }
+
   const addButton = () => {
     if (buttons.length >= 3) return
     setButtons([...buttons, { id: Date.now().toString(), type: "web_url", title: "", url: "", payload: "" }])
@@ -156,9 +177,15 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
     ? hasSelectedReelOption // Comment trigger is valid once they select a specific post or global option
     : !needsKeywords || triggers.length > 0
 
+  const buttonMessageTooLong = type === "buttons" && messageText.length > 640
+  const validTextButtons = buttons.length > 0 && buttons.every((button) =>
+    button.title.trim() && (button.type === "web_url" ? getButtonLink(button.url) : button.payload?.trim()),
+  )
   const thenValid =
     replyMode === "public_only" ||
-    (type === "text" ? messageText.trim().length > 0 : type === "card" ? cardTitle.trim().length > 0 : mediaUrl.trim().length > 0)
+    (type === "buttons"
+      ? messageText.trim().length > 0 && !buttonMessageTooLong && validTextButtons
+      : hasDMContent(type, messageText, cardTitle, mediaUrl))
   const canSave = whenValid && thenValid && name.trim().length > 0
 
   const stepValid = [
@@ -169,21 +196,27 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
   const sourceLabel = triggerSource === "comment" ? "comment" : triggerSource === "dm" ? "direct message" : "story"
   const validationHint = step === 0
     ? triggerSource === "comment" && !hasSelectedReelOption ? "Choose a post, reel, or All posts to continue." : needsKeywords && triggers.length === 0 ? "Add at least one keyword to continue." : ""
-    : step === 1 && !thenValid ? "Add the reply people should receive." : step === 2 && !name.trim() ? "Give this workflow a name before publishing." : ""
+    : step === 1 && !thenValid
+      ? buttonMessageTooLong ? "Keep your button message within 640 characters."
+        : type === "buttons" && !validTextButtons ? "Add at least one button and fill in each label and action."
+          : "Add the reply people should receive."
+      : step === 2 && !name.trim() ? "Give this workflow a name before publishing." : ""
 
   /* Plain-language summary sentence */
   const summary = useMemo(() => {
-    const isReplyAll = triggerSource === "comment" && triggers.length === 0
+    const matchesAny = triggers.includes("*")
+    const isReplyAll = triggerSource === "comment" && (triggers.length === 0 || matchesAny)
     const who =
       triggerSource === "comment"
         ? isReplyAll ? "anyone comments on your post" : `someone comments ${triggers.length ? `"${triggers[0]}"` : "a keyword"}`
         : triggerSource === "dm"
-          ? `someone DMs you ${triggers.length ? `"${triggers[0]}"` : "a keyword"}`
+          ? matchesAny ? "someone DMs you" : `someone DMs you ${triggers.length ? `"${triggers[0]}"` : "a keyword"}`
           : storyTriggerType === "mention" ? "someone mentions you in a story"
             : storyTriggerType === "reaction" ? "someone reacts to your story"
               : "someone replies to your story"
     const what =
       replyMode === "public_only" ? "reply publicly"
+        : type === "buttons" ? "send them a message with buttons"
         : type === "card" ? "send them a card with buttons"
           : type === "media" ? `send them ${mediaType === "image" ? "an image" : `a ${mediaType}`}`
             : "send them a DM"
@@ -197,7 +230,14 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
 
     const isReplyAll = triggerSource === "comment" && triggers.length === 0
 
-    const content: any = { check_follow: checkFollow }
+    const content: ResponseContent = { check_follow: checkFollow }
+    if (checkFollow) {
+      if (gateText.trim()) content.gate_text = gateText.trim()
+      if (notFollowText.trim()) content.not_follow_text = notFollowText.trim()
+      if (gateButtonLabel.trim()) content.gate_button_label = gateButtonLabel.trim().slice(0, 20)
+      if (gateLinkLabel.trim()) content.gate_link_label = gateLinkLabel.trim().slice(0, 20)
+      if (!gateShowLink) content.gate_show_follow_link = false
+    }
     if (delaySeconds > 0) content.delay_seconds = delaySeconds
     if (typingIndicator) content.typing_indicator = true
     if (triggerSource === "comment") {
@@ -205,12 +245,21 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
       if (publicReplies.length > 0) content.public_replies = publicReplies
       if (includeReplies) content.include_replies = true
     }
-    if (quickReplies.filter((q) => q.title.trim()).length > 0) {
+    if (type !== "buttons" && quickReplies.filter((q) => q.title.trim()).length > 0) {
       content.quick_replies = quickReplies.filter((q) => q.title.trim()).map((q) => ({ title: q.title.trim(), payload: q.payload }))
     }
 
     if (type === "text") {
       content.message = messageText
+    } else if (type === "buttons") {
+      content.text_buttons = {
+        text: messageText.trim(),
+        buttons: buttons.map((button) => ({
+          type: button.type,
+          title: button.title.trim().slice(0, 20),
+          ...(button.type === "web_url" ? { url: getButtonLink(button.url) } : { payload: button.payload?.trim() }),
+        })),
+      }
     } else if (type === "media") {
       content.media = { type: mediaType, url: mediaUrl.trim() }
       if (messageText.trim()) content.message = messageText
@@ -238,7 +287,7 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
           : triggerSource === "story" && storyTriggerType === "reaction" && triggers.length === 0 ? "ALL_REACTIONS"
             : triggers.length > 0 ? triggers.join(", ") : "ALL",
       content,
-      specific_media_id: selectedReel?.id || null,
+      specific_media_id: selectedPostIds?.join(",") || null,
     }
 
     try {
@@ -251,7 +300,7 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
         toast.success(isEditing ? "Automation updated" : "Automation is live")
         onSuccess()
       } else {
-        toast.error("Could not save — try again")
+        toast.error((await res.json()).error || "Could not save. Try again.")
       }
     } catch {
       toast.error("Network error")
@@ -353,7 +402,20 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
 
               {triggerSource === "comment" && (
                 <div className="space-y-4">
-                  <FieldLabel>Automate which post or reel?</FieldLabel>
+                  <FieldLabel>Choose posts or reels</FieldLabel>
+                  {!!selectedPostIds?.length && (
+                    <ul className="flex flex-wrap gap-2" aria-label="Selected posts and reels">
+                      {selectedPostIds.map((id) => (
+                        <li key={id}>
+                          <button type="button" onClick={() => togglePost(id)}
+                            className="max-w-52 truncate rounded-full border border-border px-3 py-1 text-xs hover:bg-muted"
+                            aria-label={`Remove selected post ${id}`}>
+                            {reels.find((reel) => reel.id === id)?.caption || `Post ${id}`} ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {loadingReels ? (
                     <div className="p-8 flex flex-col items-center justify-center gap-3 border border-border rounded-2xl bg-white/[0.01]">
                       <Loader2 className="w-6 h-6 animate-spin text-accent-yellow-foreground" />
@@ -364,12 +426,10 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                       {/* Option: Global Post Rule */}
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedReel(null)
-                          setHasSelectedReelOption(true)
-                        }}
+                        onClick={() => setSelectedPostIds([])}
+                        aria-pressed={selectedPostIds?.length === 0}
                         className={`aspect-square rounded-xl border flex flex-col items-center justify-center p-2 sm:p-4 text-center transition-all duration-200 ${
-                                                  hasSelectedReelOption && selectedReel === null
+                                                  selectedPostIds?.length === 0
                                                     ? "border-accent-yellow ring-2 ring-accent-yellow/30 bg-accent-yellow/10"
                                                     : "border-border bg-card hover:border-foreground/30 hover:bg-accent"
                                                 }`}
@@ -380,15 +440,15 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                                               </button>
 
                       {reels.map((reel) => {
-                        const isSelected = hasSelectedReelOption && selectedReel?.id === reel.id
+                        const isSelected = selectedPostIds?.includes(reel.id) ?? false
                         return (
                           <button
                             key={reel.id}
                             type="button"
-                            onClick={() => {
-                              setSelectedReel(reel)
-                              setHasSelectedReelOption(true)
-                            }}
+                            onClick={() => togglePost(reel.id)}
+                            aria-pressed={isSelected}
+                            aria-label={reel.caption || `Select post ${reel.id}`}
+                            disabled={!isSelected && selectedPostIds?.length === MAX_AUTOMATION_POSTS}
                             className={`aspect-square rounded-xl border overflow-hidden relative group text-left transition-all duration-200 bg-neutral-900 ${
                                                         isSelected
                                                           ? "border-accent-yellow ring-2 ring-accent-yellow/30"
@@ -462,7 +522,7 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                       <p className="text-[11px] text-muted-foreground mb-3">
                         {triggerSource === "story" && storyTriggerType === "reaction"
                           ? "Leave empty to trigger on any emoji reaction."
-                          : "Matches exact phrases or words (case-insensitive)."}
+                          : "Matches whole words or phrases, ignoring case. Enter * to match any message."}
                       </p>
                       <TagInput
                         value={triggers}
@@ -533,9 +593,10 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                 <div className="space-y-5 pt-2">
                   <div className="space-y-2">
                     <FieldLabel>Direct Message Format</FieldLabel>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                       {([
                         { key: "text" as const, icon: <MessageCircle className="w-4.5 h-4.5" />, label: "Text Only" },
+                        { key: "buttons" as const, icon: <Link2 className="w-4.5 h-4.5" />, label: "Text + Buttons" },
                         { key: "card" as const, icon: <Link2 className="w-4.5 h-4.5" />, label: "Card / Link" },
                         { key: "media" as const, icon: <ImageIcon className="w-4.5 h-4.5" />, label: "Rich Media" },
                       ]).map(({ key, icon, label }) => (
@@ -554,29 +615,33 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                     </div>
                   </div>
 
-                  {type === "text" && (
+                  {(type === "text" || type === "buttons") && (
                     <div className="space-y-2">
                       <FieldLabel>DM Message Text</FieldLabel>
                       <textarea
                         value={messageText}
                         onChange={(e) => setMessageText(e.target.value)}
                         rows={5}
-                        maxLength={1000}
+                        maxLength={type === "buttons" ? 640 : 1000}
                         className="w-full bg-muted/30 border border-border rounded-2xl px-4 py-3.5 text-sm text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:border-accent-yellow/50 transition-colors"
                         placeholder="Type the message to send in DMs..."
                       />
-                      <p className="font-mono-ui text-[10px] text-muted-foreground text-right">{messageText.length}/1000</p>
+                      <p className={`font-mono-ui text-[10px] text-right ${buttonMessageTooLong ? "text-red-400" : "text-muted-foreground"}`}>
+                        {messageText.length}/{type === "buttons" ? 640 : 1000}
+                      </p>
                     </div>
                   )}
 
-                  {type === "card" && (
+                  {(type === "card" || type === "buttons") && (
                     <div className="space-y-4">
-                      <div className="space-y-3">
-                        <FieldLabel>Card configuration</FieldLabel>
-                        <TextField value={cardTitle} onChange={setCardTitle} placeholder="Card main title" />
-                        <TextField value={cardSubtitle} onChange={setCardSubtitle} placeholder="Subtitle description (optional)" />
-                        <TextField value={cardImage} onChange={setCardImage} placeholder="Cover image URL (optional)" />
-                      </div>
+                      {type === "card" && (
+                        <div className="space-y-3">
+                          <FieldLabel>Card configuration</FieldLabel>
+                          <TextField value={cardTitle} onChange={setCardTitle} placeholder="Card main title" />
+                          <TextField value={cardSubtitle} onChange={setCardSubtitle} placeholder="Subtitle description (optional)" />
+                          <TextField value={cardImage} onChange={setCardImage} placeholder="Cover image URL (optional)" />
+                        </div>
+                      )}
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between border-b border-border pb-2">
                           <FieldLabel>Interactive buttons ({buttons.length}/3)</FieldLabel>
@@ -590,12 +655,15 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                             <input
                               value={btn.title}
                               onChange={(e) => updateButton(btn.id, "title", e.target.value)}
+                              aria-label="Button label"
+                              maxLength={type === "buttons" ? 20 : undefined}
                               className="h-8 text-xs flex-1 bg-transparent border-none px-2 text-foreground placeholder:text-muted-foreground focus:outline-none"
                               placeholder="Button label"
                             />
                             <select
                               value={btn.type}
                               onChange={(e) => updateButton(btn.id, "type", e.target.value)}
+                              aria-label="Button action"
                               className="h-8 text-[11px] bg-black border border-border rounded-lg px-2 text-foreground focus:outline-none"
                             >
                               <option value="web_url">Open Link</option>
@@ -604,10 +672,12 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                             <input
                               value={btn.type === "web_url" ? btn.url : btn.payload}
                               onChange={(e) => updateButton(btn.id, btn.type === "web_url" ? "url" : "payload", e.target.value)}
+                              aria-label={btn.type === "web_url" ? "Button URL" : "Trigger keyword"}
+                              maxLength={btn.type === "postback" && type === "buttons" ? 1000 : undefined}
                               className="h-8 text-xs flex-1 bg-transparent border-none px-2 text-foreground placeholder:text-muted-foreground focus:outline-none font-mono"
                               placeholder={btn.type === "web_url" ? "https://link" : "flow_keyword"}
                             />
-                            <button type="button" onClick={() => removeButton(btn.id)} className="text-muted-foreground hover:text-red-400 p-1.5 transition-colors">
+                            <button type="button" aria-label="Remove button" onClick={() => removeButton(btn.id)} className="text-muted-foreground hover:text-red-400 p-1.5 transition-colors">
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
@@ -640,7 +710,7 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                     </div>
                   )}
 
-                  {type !== "card" && (
+                  {(type === "text" || type === "media") && (
                     <div className="space-y-3 pt-2">
                       <div className="flex items-center justify-between border-b border-border pb-2">
                         <FieldLabel>Quick Reply chips ({quickReplies.length}/4)</FieldLabel>
@@ -691,6 +761,39 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
               <div className="space-y-4">
                 <FieldLabel>Delivery options</FieldLabel>
                 <ToggleRow icon={<Lock className="w-5 h-5" />} title="Follow gate required" sub="Only followers get the payload. Non-followers get follow prompt first." on={checkFollow} onToggle={() => setCheckFollow(!checkFollow)} />
+                {checkFollow && replyMode !== "public_only" && (
+                  <div className="space-y-4 rounded-2xl border border-border p-4">
+                    <label className="block space-y-2 text-xs font-medium">
+                      <span>First follow prompt</span>
+                      <textarea value={gateText} onChange={(e) => setGateText(e.target.value)} rows={3} maxLength={640}
+                        placeholder="Leave blank for the default prompt"
+                        className="block w-full rounded-xl border border-border bg-transparent p-3 text-sm" />
+                    </label>
+                    <label className="block space-y-2 text-xs font-medium">
+                      <span>Prompt after an unsuccessful follow check</span>
+                      <textarea value={notFollowText} onChange={(e) => setNotFollowText(e.target.value)} rows={3} maxLength={640}
+                        placeholder="Leave blank for the default retry prompt"
+                        className="block w-full rounded-xl border border-border bg-transparent p-3 text-sm" />
+                    </label>
+                    <p className="text-xs text-muted-foreground">Use {"{username}"} to insert your Instagram username.</p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="space-y-2 text-xs font-medium">
+                        <span>Unlock button label</span>
+                        <TextField value={gateButtonLabel} onChange={setGateButtonLabel} placeholder="I Followed! ✅" maxLength={20} />
+                      </label>
+                      {gateShowLink && (
+                        <label className="space-y-2 text-xs font-medium">
+                          <span>Profile button label</span>
+                          <TextField value={gateLinkLabel} onChange={setGateLinkLabel} placeholder="Follow" maxLength={20} />
+                        </label>
+                      )}
+                    </div>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={gateShowLink} onChange={(e) => setGateShowLink(e.target.checked)} />
+                      Show a button linking to my profile
+                    </label>
+                  </div>
+                )}
                 <ToggleRow icon={<Eye className="w-5 h-5" />} title="Mimic active typing status" sub="Displays typing bubble indicators to look completely organic." on={typingIndicator} onToggle={() => setTypingIndicator(!typingIndicator)} />
                 
                 <div className="flex items-center justify-between p-4 rounded-2xl border border-border bg-white/[0.01]">
@@ -842,6 +945,16 @@ export function CreateRuleForm({ userId, triggerSource, onSuccess, editRule }: C
                           {messageText || "Type message content..."}
                         </div>
                       )}
+                      {type === "buttons" && (
+                        <div className="w-56 max-w-full overflow-hidden rounded-2xl border border-border bg-muted shadow-lg">
+                          <div className="whitespace-pre-wrap break-words px-3 py-2.5 text-xs">{messageText}</div>
+                          {buttons.filter((button) => button.title.trim()).map((button) => (
+                            <div key={button.id} className="border-t border-border py-2 text-center text-[10px] font-bold">
+                              {button.title}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       {type === "card" && (
                         <div className="bg-muted border border-border rounded-2xl overflow-hidden w-48 shadow-2xl">
                           {cardImage && cardImage.startsWith("http") && (
@@ -934,8 +1047,20 @@ function incomingMsg(triggerSource: string, triggers: string[]): string {
   return primaryKw ? `DMed keyword "${primaryKw}"` : "Sent you a message"
 }
 
+function getButtonLink(value?: string): string | undefined {
+  const input = value?.trim()
+  if (!input) return undefined
+  const url = /^[a-z][a-z\d+.-]*:/i.test(input) ? input : `https://${input}`
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href
+  } catch {
+    return undefined
+  }
+}
+
 function hasDMContent(type: string, messageText: string, cardTitle: string, mediaUrl: string): boolean {
-  if (type === "text" && messageText.trim().length > 0) return true
+  if ((type === "text" || type === "buttons") && messageText.trim().length > 0) return true
   if (type === "card" && cardTitle.trim().length > 0) return true
   if (type === "media" && mediaUrl.trim().length > 0) return true
   return false
@@ -959,12 +1084,13 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
   return <p className="text-xs font-medium text-foreground mb-2">{children}</p>
 }
 
-function TextField({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+function TextField({ value, onChange, placeholder, maxLength }: { value: string; onChange: (v: string) => void; placeholder?: string; maxLength?: number }) {
   return (
     <input
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
+      maxLength={maxLength}
       className="w-full h-11 bg-card border border-border rounded-lg px-4 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-all"
     />
   )

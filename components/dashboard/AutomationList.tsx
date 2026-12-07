@@ -9,6 +9,9 @@ import {
   Pencil, Copy, Image as ImageIcon, Megaphone, EyeOff, Timer,
 } from "lucide-react"
 import type { Automation } from "@/lib/types"
+import { automationPostIds } from "@/lib/automation-posts"
+import { parseContent } from "@/lib/automation-matching"
+import { PastComments } from "@/components/dashboard/PastComments"
 import { toast } from "sonner"
 
 interface AutomationListProps {
@@ -22,8 +25,8 @@ interface AutomationListProps {
 export function AutomationList({ automations, onDelete, onEdit, onChanged, userId }: AutomationListProps) {
   const [mediaMap, setMediaMap] = useState<Record<string, string>>({})
 
-  const globalRules = automations.filter((rule) => !rule.specific_media_id)
-  const postSpecificRules = automations.filter((rule) => rule.specific_media_id)
+  const globalRules = automations.filter((rule) => !automationPostIds(rule.specific_media_id).length)
+  const postSpecificRules = automations.filter((rule) => automationPostIds(rule.specific_media_id).length)
 
   useEffect(() => {
     if (!userId || postSpecificRules.length === 0) return
@@ -111,9 +114,10 @@ export function AutomationList({ automations, onDelete, onEdit, onChanged, userI
             <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-accent-pink ml-1">
               <Instagram className="w-3 h-3" /> Post Specific
             </div>
-            {postSpecificRules.map((rule, idx) => (
-              <RuleCard key={rule.id} rule={rule} onDelete={onDelete} onEdit={onEdit} onToggle={handleToggle} onDuplicate={handleDuplicate} index={idx} mediaUrl={mediaMap[rule.specific_media_id || ""]} isSpecific />
-            ))}
+            {postSpecificRules.map((rule, idx) => {
+              const posts = automationPostIds(rule.specific_media_id)
+              return <RuleCard key={rule.id} rule={rule} onDelete={onDelete} onEdit={onEdit} onToggle={handleToggle} onDuplicate={handleDuplicate} index={idx} mediaUrl={posts.map((id) => mediaMap[id]).find(Boolean)} isSpecific />
+            })}
           </div>
         )}
       </div>
@@ -132,18 +136,23 @@ function RuleCard({ rule, onDelete, onEdit, onToggle, onDuplicate, index, isSpec
   mediaUrl?: string
 }) {
   const [confirming, setConfirming] = useState(false)
+  const [showPastComments, setShowPastComments] = useState(false)
   const keywords = rule.trigger_value.split(",").map(k => k.trim()).filter(Boolean)
-  const content: any = rule.response_content || {}
+  const content = parseContent(rule.response_content)
   const isCard = !!content.card
   const isMedia = !!content.media
-  const responsePreview = isCard
+  const message = content.text_buttons?.text || content.message || ""
+  const responsePreview = content.card
     ? content.card.title
-    : isMedia
+    : content.media
       ? `${content.media.type} attachment`
-      : (content.message?.slice(0, 50) || "") + (content.message?.length > 50 ? "..." : "")
+      : message.slice(0, 50) + (message.length > 50 ? "..." : "")
 
   const replyMode = content.reply_mode
   const isPaused = rule.is_active === false
+  const posts = automationPostIds(rule.specific_media_id)
+  const canReviewComments = posts.length > 0 && !isPaused && rule.trigger_source === "comment"
+    && rule.trigger_type === "keyword" && replyMode !== "public_only"
 
   return (
     <div
@@ -237,6 +246,7 @@ function RuleCard({ rule, onDelete, onEdit, onToggle, onDuplicate, index, isSpec
               )}
             </div>
           </div>
+          {posts.length > 1 && <p className="text-xs text-muted-foreground">{posts.length} posts and reels</p>}
 
           <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center gap-1 flex-wrap">
@@ -277,7 +287,7 @@ function RuleCard({ rule, onDelete, onEdit, onToggle, onDuplicate, index, isSpec
                 <Megaphone className="w-2.5 h-2.5 mr-0.5" /> Public only
               </Badge>
             )}
-            {content.delay_seconds > 0 && (
+            {!!content.delay_seconds && content.delay_seconds > 0 && (
               <Badge variant="secondary" className="bg-secondary text-secondary-foreground border border-border text-[10px] px-1.5 py-0">
                 <Timer className="w-2.5 h-2.5 mr-0.5" /> {content.delay_seconds}s
               </Badge>
@@ -293,6 +303,15 @@ function RuleCard({ rule, onDelete, onEdit, onToggle, onDuplicate, index, isSpec
               </Badge>
             )}
           </div>
+          {canReviewComments && (
+            <div className="space-y-2">
+              <Button type="button" variant="outline" size="sm" aria-expanded={showPastComments}
+                onClick={() => setShowPastComments((show) => !show)}>
+                {showPastComments ? "Hide past comments" : "Review past comments"}
+              </Button>
+              {showPastComments && <PastComments key={posts.join(",")} ruleId={rule.id} posts={posts} />}
+            </div>
+          )}
         </div>
       </div>
     </div>

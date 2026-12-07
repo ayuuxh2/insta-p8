@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
+import { toast } from "sonner"
 
 export function useInstagramSession() {
     const [username, setUsername] = useState<string | null>(null)
@@ -57,11 +58,17 @@ export function useInstagramSession() {
         handleSession()
     }, [searchParams, router])
 
-    const logout = () => {
+    const logout = async () => {
+        try {
+            const response = await fetch("/api/instagram/logout", { method: "POST" })
+            if (!response.ok) throw new Error("Logout failed")
+        } catch {
+            toast.error("Could not sign out. Try again.")
+            return
+        }
         localStorage.removeItem("ig_user_id")
         localStorage.removeItem("ig_username")
         localStorage.removeItem("ig_profile_pic")
-        document.cookie = "insta_session=; Max-Age=0; path=/;"
         setUsername(null)
         setUserId(null)
         setProfilePic(null)

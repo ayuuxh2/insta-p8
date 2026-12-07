@@ -23,6 +23,7 @@ export interface MediaResponse {
 // The JSON stored in automations.response_content
 export interface ResponseContent {
   message?: string
+  text_buttons?: { text: string; buttons: Omit<ProButton, "id">[] }
   card?: {
     title: string
     subtitle?: string
@@ -32,6 +33,11 @@ export interface ResponseContent {
   media?: MediaResponse
   quick_replies?: { title: string; payload?: string }[]
   check_follow?: boolean
+  gate_text?: string
+  not_follow_text?: string
+  gate_button_label?: string
+  gate_link_label?: string
+  gate_show_follow_link?: boolean
   // Comment automation options
   reply_mode?: "both" | "dm_only" | "public_only"
   public_replies?: string[]

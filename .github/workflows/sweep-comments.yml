@@ -1,0 +1,26 @@
+name: Recover missed Instagram comments
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sweep:
+    if: ${{ vars.COMMENT_SWEEP_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: instagram-comment-sweep
+    env:
+      COMMENT_SWEEP_URL: ${{ vars.COMMENT_SWEEP_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Scan active comment automations
+        run: |
+          test -n "$CRON_SECRET"
+          curl --proto '=https' --fail-with-body --silent --show-error --max-time 125 --request POST \
+            --header "Authorization: Bearer $CRON_SECRET" \
+            "${COMMENT_SWEEP_URL%/}/api/cron/sweep-comments"
