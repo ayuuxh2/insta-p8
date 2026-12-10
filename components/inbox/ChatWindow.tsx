@@ -1,244 +1,233 @@
 "use client"
 
-import { useEffect, useState, useRef } from "react"
-import { Send, Loader2, MoreVertical, Phone, Video, Zap, ChevronLeft } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { cn } from "@/lib/utils"
-import type { Message } from "@/types/db"
+import Link from "next/link"
+import { useEffect, useRef, useState, type FormEvent } from "react"
+import { ArrowLeft, Loader2 } from "lucide-react"
 import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { WorkspaceIcon } from "@/components/ui/workspace-icon"
+import { useDashboardSession } from "@/hooks/use-dashboard-session"
+import { parseContent } from "@/lib/automation-matching"
+import { cn } from "@/lib/utils"
+import type { Automation } from "@/lib/types"
+import type { Conversation, Message } from "@/types/db"
+import styles from "@/app/dashboard/dashboard.module.css"
 
-interface ChatWindowProps {
-    conversationId: string | null
-    recipientId?: string
-    recipientName: string | null
-    userId: string
-    onBack?: () => void
+const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" })
+const timeLabel = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+const confirmationError = "Could not confirm the reply. Check the conversation on Instagram before sending again."
+
+export function ChatWindow({ conversation, onBack, onSent }: {
+  conversation: Conversation
+  onBack: () => void
+  onSent: (timestamp: string) => void
+}) {
+  const { userId, needsReconnect, sendingPaused } = useDashboardSession()
+  const [messages, setMessages] = useState<Message[]>([])
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
+  const [attempt, setAttempt] = useState(0)
+  const [draft, setDraft] = useState("")
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const [repliesOpen, setRepliesOpen] = useState(false)
+  const insertedReply = useRef(false)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const { id: conversationId, recipient_id: recipientId, recipient_username: username } = conversation
+  const recipientName = username ? "@" + username : "Instagram contact"
+  const today = new Date().toDateString()
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch("/api/inbox/messages?" + new URLSearchParams({ conversationId }), { signal: controller.signal, cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new Error("Messages unavailable")
+        const data: unknown = await response.json()
+        if (!Array.isArray(data)) throw new Error("Invalid messages response")
+        if (!controller.signal.aborted) {
+          setMessages(data)
+          setStatus("ready")
+        }
+      })
+      .catch(() => { if (!controller.signal.aborted) setStatus("error") })
+    return () => controller.abort()
+  }, [conversationId, attempt])
+
+  useEffect(() => {
+    const panel = scroller.current
+    if (panel) panel.scrollTop = panel.scrollHeight
+  }, [messages])
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const message = draft.trim()
+    if (!message || !userId || !recipientId || sendingRef.current || status !== "ready" || needsReconnect || sendingPaused) return
+
+    sendingRef.current = true
+    setSending(true)
+    try {
+      const response = await fetch("/api/inbox/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, recipientId: String(recipientId), message }),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok || result?.success !== true) {
+        toast.error(result?.error || confirmationError, response.status === 401 ? {
+          action: { label: "Reconnect Instagram", onClick: () => { window.location.href = "/api/instagram/login" } },
+        } : undefined)
+        return
+      }
+      const timestamp = new Date().toISOString()
+      const messageId = result.data?.message_id
+      setMessages(current => [...current, {
+        id: messageId ? "ig_out:" + userId + ":" + messageId : "accepted:" + timestamp,
+        conversation_id: conversationId,
+        user_id: userId,
+        sender_id: userId,
+        content: message,
+        is_from_instagram: false,
+        created_at: timestamp,
+      }])
+      setDraft("")
+      onSent(timestamp)
+    } catch {
+      toast.error(confirmationError)
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+      composer.current?.focus()
+    }
+  }
+
+  return <section className="flex min-h-0 min-w-0 flex-col" aria-labelledby="inbox-contact">
+    <header className="flex min-h-16 shrink-0 items-center gap-2.5 border-b border-border px-3 py-2 sm:px-5">
+      <Button type="button" variant="outline" size="icon" onClick={onBack}
+        aria-label="Back to conversations" className="size-11 shrink-0 rounded-full border-border bg-background lg:hidden">
+        <ArrowLeft className="size-[18px]" aria-hidden="true" />
+      </Button>
+      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold" aria-hidden="true">
+        {username?.slice(0, 2).toUpperCase() || "IG"}
+      </span>
+      <h2 id="inbox-contact" className="min-w-0 truncate text-sm font-semibold" title={recipientName}>{recipientName}</h2>
+    </header>
+
+    <div ref={scroller} role="log" aria-label="Messages" aria-busy={status === "loading"}
+      className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-4 sm:px-5">
+      {status === "loading" ? <p role="status" className="py-4 text-center text-sm text-muted-foreground">Loading messages…</p>
+        : status === "error" ? <div className="space-y-2 py-4 text-center text-sm text-muted-foreground">
+          <p role="alert">Messages couldn’t load.</p>
+          <button type="button" onClick={() => { setStatus("loading"); setAttempt(value => value + 1) }}
+            className="underline underline-offset-4 hover:text-foreground">Try again</button>
+        </div>
+        : !messages.length ? <p className="py-4 text-center text-sm text-muted-foreground">No messages yet.</p>
+        : messages.map((message, index) => {
+          const time = new Date(message.created_at)
+          const firstOfDay = index === 0 || new Date(messages[index - 1].created_at).toDateString() !== time.toDateString()
+          const validTime = !Number.isNaN(time.getTime())
+          const outgoing = !message.is_from_instagram
+          return <div key={message.id}>
+            {firstOfDay && validTime && <p className="mb-4 text-center text-xs font-medium text-muted-foreground">{time.toDateString() === today ? "Today" : dayLabel.format(time)}</p>}
+            <div className={cn("flex", outgoing ? "justify-end" : "justify-start")}>
+              <div className="max-w-[85%] min-w-0 sm:max-w-[75%]">
+                <p className={cn("whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2 text-sm leading-relaxed",
+                  outgoing ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md bg-muted")}>
+                  <span className="sr-only">{outgoing ? "You: " : recipientName + ": "}</span>{message.content}
+                </p>
+                {validTime && <time dateTime={message.created_at} className={cn("mt-1 block px-1 text-xs text-muted-foreground", outgoing && "text-right")}>
+                  {timeLabel.format(time)}
+                </time>}
+              </div>
+            </div>
+          </div>
+        })}
+    </div>
+
+    {needsReconnect || sendingPaused ? <div className="shrink-0 border-t border-border px-4 py-3 text-sm text-muted-foreground">
+      {needsReconnect
+        ? <a href="/api/instagram/login" className="underline underline-offset-4">Reconnect Instagram to reply</a>
+        : <>Sending is paused. <Link href="/dashboard/settings" className="underline underline-offset-4">Open Settings</Link></>}
+    </div> : (
+      <form onSubmit={send} className="shrink-0 border-t border-border p-2.5 sm:p-4">
+        <div className="flex items-end gap-1.5 rounded-[1.45rem] border border-border bg-background p-1.5 focus-within:border-ring">
+          <Popover open={repliesOpen} onOpenChange={setRepliesOpen}>
+            <PopoverTrigger asChild>
+              <Button type="button" variant="ghost" size="icon" aria-label="Insert a quick reply" title="Insert a quick reply"
+                disabled={sending} className="size-10 shrink-0 rounded-full text-muted-foreground hover:text-foreground">
+                <WorkspaceIcon name="workflow-square-01" className="size-[18px]" />
+              </Button>
+            </PopoverTrigger>
+            {userId && <PopoverContent align="start" side="top" sideOffset={8} aria-label="Quick replies"
+              className={cn(styles.palette, "w-[min(19rem,var(--radix-popover-content-available-width))] rounded-2xl bg-card p-3 text-foreground")}
+              onCloseAutoFocus={event => {
+                if (!insertedReply.current) return
+                event.preventDefault()
+                insertedReply.current = false
+                composer.current?.focus()
+              }}>
+              <QuickReplies userId={userId} onInsert={text => {
+                setDraft(current => current.trim() ? current.trimEnd() + "\n" + text : text)
+                insertedReply.current = true
+                setRepliesOpen(false)
+              }} />
+            </PopoverContent>}
+          </Popover>
+          <textarea ref={composer} rows={1} aria-label="Reply on Instagram" placeholder="Write a reply…" enterKeyHint="send"
+            value={draft} onChange={event => setDraft(event.target.value)} readOnly={sending}
+            onKeyDown={event => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }}
+            className="min-h-10 max-h-32 min-w-0 flex-1 resize-none rounded-xl bg-transparent px-2 py-2.5 text-sm field-sizing-content placeholder:text-muted-foreground focus-visible:outline-none" />
+          <Button type="submit" size="icon" aria-label={sending ? "Sending message" : "Send message"}
+            disabled={sending || !draft.trim() || status !== "ready"} className="size-10 shrink-0 rounded-full">
+            {sending ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <WorkspaceIcon name="sent" className="size-[18px]" />}
+          </Button>
+        </div>
+      </form>
+    )}
+  </section>
 }
 
-export function ChatWindow({ conversationId, recipientId, recipientName, userId, onBack }: ChatWindowProps) {
-    const [messages, setMessages] = useState<Message[]>([])
-    const [loading, setLoading] = useState(false)
-    const [inputText, setInputText] = useState("")
-    const [sending, setSending] = useState(false)
-    const sendingRef = useRef(false)
-    const [isAutomationOpen, setIsAutomationOpen] = useState(false)
-    const [automations, setAutomations] = useState<any[]>([])
-    const bottomRef = useRef<HTMLDivElement>(null)
+function QuickReplies({ userId, onInsert }: { userId: string; onInsert: (text: string) => void }) {
+  const [replies, setReplies] = useState<Array<{ id: string; name: string; text: string }> | null | undefined>()
+  const [attempt, setAttempt] = useState(0)
 
-    useEffect(() => {
-        if (!conversationId) return
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch("/api/automations?" + new URLSearchParams({ userId }), { signal: controller.signal, cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new Error("Quick replies unavailable")
+        const data: unknown = await response.json()
+        if (!Array.isArray(data)) throw new Error("Invalid automation response")
+        if (controller.signal.aborted) return
+        setReplies((data as Automation[]).flatMap(rule => {
+          const content = parseContent(rule.response_content)
+          const message = content.text_buttons?.text || content.message
+          const text = typeof message === "string" ? message.trim() : ""
+          return text && content.reply_mode !== "public_only" ? [{ id: rule.id, name: rule.name, text }] : []
+        }))
+      })
+      .catch(() => { if (!controller.signal.aborted) setReplies(null) })
+    return () => controller.abort()
+  }, [userId, attempt])
 
-        const fetchMessages = async () => {
-            setLoading(true)
-            try {
-                const res = await fetch(`/api/inbox/messages?conversationId=${conversationId}`)
-                const data = await res.json()
-                if (Array.isArray(data)) {
-                    setMessages(data)
-                }
-            } catch (error) {
-                console.error("Failed to load messages", error)
-            } finally {
-                setLoading(false)
-            }
-        }
-
-        fetchMessages()
-    }, [conversationId])
-
-    // Fetch automations for quick reply
-    useEffect(() => {
-        if (userId) {
-            fetch(`/api/automations?userId=${userId}`).then(res => res.json()).then(data => {
-                if (Array.isArray(data)) setAutomations(data)
-            })
-        }
-    }, [userId])
-
-    useEffect(() => {
-        bottomRef.current?.scrollIntoView({ behavior: "smooth" })
-    }, [messages])
-
-    const handleSendMessage = async (text: string = inputText) => {
-        if (!text.trim() || !recipientId || !userId || sendingRef.current) return
-
-        sendingRef.current = true
-        setSending(true)
-        try {
-            const res = await fetch("/api/inbox/send", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    userId,
-                    recipientId,
-                    message: text
-                })
-            })
-
-            if (!res.ok) {
-                const result = await res.json().catch(() => null)
-                toast.error(result?.error || "Could not confirm the reply.", res.status === 401 ? {
-                    action: { label: "Reconnect Instagram", onClick: () => { window.location.href = "/api/instagram/login" } },
-                } : undefined)
-            } else {
-                setInputText("")
-                // Optimistic update
-                const newMsg: Message = {
-                    id: `temp_${Date.now()}`,
-                    conversation_id: conversationId!,
-                    user_id: userId,
-                    sender_id: "me",
-                    sender_username: "Me",
-                    content: text,
-                    is_from_instagram: false,
-                    created_at: new Date().toISOString()
-                }
-                setMessages(prev => [...prev, newMsg])
-            }
-        } catch {
-            toast.error("Could not confirm the reply. Check the recipient conversation before sending again.")
-        } finally {
-            sendingRef.current = false
-            setSending(false)
-            setIsAutomationOpen(false)
-        }
-    }
-
-    if (!conversationId) {
-        return (
-            <div className="flex-1 flex items-center justify-center flex-col gap-4 text-center bg-card h-full">
-                <div className="w-16 h-16 rounded-full bg-muted border border-border flex items-center justify-center">
-                    <Send className="w-6 h-6 text-muted-foreground" />
-                </div>
-                <div>
-                    <h3 className="text-lg font-semibold text-foreground">Your conversations</h3>
-                    <p className="text-muted-foreground text-sm max-w-xs mx-auto mt-2">
-                        Select a conversation from the left to start chatting live with your audience.
-                    </p>
-                </div>
-            </div>
-        )
-    }
-
-    return (
-        <div className="flex-1 flex flex-col h-full bg-card relative">
-            {/* Header */}
-            <div className="h-16 border-b border-border flex items-center justify-between px-4 md:px-6 bg-card shrink-0">
-                <div className="flex items-center gap-3">
-                    {onBack && (
-                        <Button variant="ghost" size="icon" onClick={onBack} className="md:hidden -ml-2 text-muted-foreground">
-                            <ChevronLeft className="w-6 h-6" />
-                        </Button>
-                    )}
-                    <div className="w-8 h-8 rounded-full bg-muted border border-border shrink-0" />
-                    <div className="min-w-0">
-                        <h3 className="font-bold text-foreground text-sm truncate">@{recipientName}</h3>
-                        <span className="hidden md:flex items-center gap-1.5 text-[10px] text-success">
-                            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-                            Online via Instagram
-                        </span>
-                    </div>
-                </div>
-                <div className="flex items-center gap-1">
-                    <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground hidden md:flex" aria-label="Call"><Phone className="w-4 h-4" /></Button>
-                    <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground hidden md:flex" aria-label="Video"><Video className="w-4 h-4" /></Button>
-                    <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground" aria-label="More"><MoreVertical className="w-4 h-4" /></Button>
-                </div>
-            </div>
-
-            {/* Messages Area */}
-            <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-4 md:space-y-6">
-                {loading ? (
-                    <div className="flex justify-center py-10">
-                        <Loader2 className="w-8 h-8 text-muted-foreground animate-spin" />
-                    </div>
-                ) : (
-                    messages.map((msg) => {
-                        const isMe = !msg.is_from_instagram
-                        return (
-                            <div key={msg.id} className={cn("flex w-full", isMe ? "justify-end" : "justify-start")}>
-                                <div className={cn(
-                                    "max-w-[85%] md:max-w-[70%] rounded-2xl px-4 py-3 text-sm break-words",
-                                    isMe
-                                        ? "bg-primary text-primary-foreground rounded-br-none"
-                                        : "bg-muted text-foreground rounded-bl-none border border-border"
-                                )}>
-                                    {msg.content}
-                                    <div className={cn(
-                                        "text-[10px] mt-1 opacity-70",
-                                        isMe ? "text-primary-foreground/70 text-right" : "text-muted-foreground"
-                                    )}>
-                                        {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                    </div>
-                                </div>
-                            </div>
-                        )
-                    })
-                )}
-                <div ref={bottomRef} />
-            </div>
-
-            {/* Automation Popup */}
-            {isAutomationOpen && (
-                <div className="absolute bottom-20 left-4 right-4 md:left-auto md:right-4 md:w-80 bg-popover border border-border rounded-xl shadow-lg p-2 z-50">
-                    <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">Quick Responses</div>
-                    <div className="max-h-60 overflow-y-auto space-y-1">
-                        {automations.map(auto => (
-                            <button
-                                key={auto.id}
-                                onClick={() => handleSendMessage(auto.response_content?.message || auto.name)}
-                                className="w-full text-left px-3 py-2 rounded-lg hover:bg-accent text-sm text-popover-foreground transition-colors flex items-center gap-2"
-                            >
-                                <Zap className="w-3 h-3 text-accent-yellow-foreground dark:text-accent-yellow" />
-                                <span className="truncate">{auto.name}</span>
-                            </button>
-                        ))}
-                        {automations.length === 0 && (
-                            <div className="px-3 py-4 text-center text-muted-foreground text-xs">No automations found.</div>
-                        )}
-                    </div>
-                </div>
-            )}
-
-            {/* Input Area */}
-            <div className="p-3 md:p-4 border-t border-border bg-card shrink-0">
-                <div className="flex items-center gap-2 bg-muted rounded-xl border border-border p-1.5 focus-within:border-accent-yellow focus-within:ring-2 focus-within:ring-accent-yellow/30 transition-all">
-                    <Button
-                        size="icon"
-                        variant="ghost"
-                        onClick={() => setIsAutomationOpen(!isAutomationOpen)}
-                        aria-label="Toggle quick responses"
-                        className={cn(
-                            "h-9 w-9 hover:bg-accent text-muted-foreground hover:text-accent-yellow-foreground dark:hover:text-accent-yellow transition-colors shrink-0",
-                            isAutomationOpen && "text-foreground bg-accent"
-                        )}
-                    >
-                        <Zap className="w-5 h-5" />
-                    </Button>
-                    <input
-                        className="flex-1 bg-muted px-3 py-2 text-sm text-foreground focus:outline-none placeholder:text-muted-foreground min-w-0"
-                        placeholder="Type a message..."
-                        value={inputText}
-                        onChange={(e) => setInputText(e.target.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !sending) {
-                                e.preventDefault()
-                                handleSendMessage()
-                            }
-                        }}
-                        disabled={sending}
-                    />
-                    <Button
-                        onClick={() => handleSendMessage()}
-                        disabled={sending || !inputText.trim()}
-                        size="icon"
-                        aria-label="Send message"
-                        className="h-9 w-9 bg-primary text-primary-foreground hover:opacity-90 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-                    >
-                        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                    </Button>
-                </div>
-            </div>
-        </div>
-    )
+  return <>
+    <h3 className="px-1 text-sm font-semibold">Quick replies</h3>
+    {replies === undefined ? <p role="status" className="px-1 pt-2 text-sm text-muted-foreground">Loading replies…</p>
+      : replies === null ? <p role="alert" className="px-1 pt-2 text-sm text-muted-foreground">
+        Quick replies couldn’t load. <button type="button" className="underline" onClick={() => { setReplies(undefined); setAttempt(value => value + 1) }}>Try again</button>
+      </p>
+      : replies.length === 0 ? <p className="px-1 pt-2 text-sm text-muted-foreground">No automation reply text available.</p>
+      : <ul className="mt-2 max-h-56 divide-y divide-border overflow-y-auto px-1">
+        {replies.map(reply => <li key={reply.id}>
+          <button type="button" onClick={() => onInsert(reply.text)} className="group block w-full min-w-0 rounded-lg py-2 text-left">
+            <span className="block truncate text-sm font-medium underline-offset-4 group-hover:underline">{reply.name}</span>
+            <span className="block truncate text-xs text-muted-foreground">{reply.text}</span>
+          </button>
+        </li>)}
+      </ul>}
+  </>
 }

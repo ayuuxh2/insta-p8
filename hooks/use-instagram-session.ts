@@ -44,6 +44,9 @@ export function useInstagramSession() {
         profilePic: session?.profilePic ?? null,
         needsReconnect: session?.needsReconnect ?? false,
         sendingPaused: session?.sendingPaused ?? false,
+        updateSendingPaused: (sendingPaused: boolean) => {
+            setSession((current) => current ? { ...current, sendingPaused } : current)
+        },
         isLoading,
         logout,
     }

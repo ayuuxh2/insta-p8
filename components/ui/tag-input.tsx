@@ -4,15 +4,17 @@ import { useState, KeyboardEvent } from "react"
 import { X } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
+import { cn } from "@/lib/utils"
 
 interface TagInputProps {
     value: string[] // Array of tags
     onChange: (tags: string[]) => void
+    label?: string
     placeholder?: string
     className?: string
 }
 
-export function TagInput({ value, onChange, placeholder, className }: TagInputProps) {
+export function TagInput({ value, onChange, label, placeholder, className }: TagInputProps) {
     const [inputValue, setInputValue] = useState("")
 
     const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -38,30 +40,32 @@ export function TagInput({ value, onChange, placeholder, className }: TagInputPr
     }
 
     return (
-        <div className={`flex flex-wrap gap-2 p-2 rounded-lg border border-white/10 bg-black/20 focus-within:border-[#ffe14d]/50 transition-all ${className}`}>
+        <div className={cn("flex min-h-11 flex-wrap items-center gap-1.5 rounded-xl border border-input bg-background p-2 focus-within:border-ring", className)}>
             {value.map((tag, index) => (
                 <Badge
                     key={index}
                     variant="secondary"
-                    className="bg-[#ffe14d]/10 text-[#ffe14d] border-[#ffe14d]/25 hover:bg-[#ffe14d]/20 pl-2.5 pr-1 py-1 text-xs font-medium gap-1.5"
+                    className="max-w-full min-w-0 gap-1.5 rounded-full bg-muted py-1 pl-2.5 pr-1 text-xs text-foreground"
                 >
-                    {tag}
+                    <span className="min-w-0 truncate" title={tag}>{tag}</span>
                     <button
                         type="button"
+                        aria-label={`Remove ${tag}`}
                         onClick={() => removeTag(index)}
-                        className="hover:bg-purple-500/40 rounded-sm p-0.5 transition-colors"
+                        className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
                     >
                         <X className="w-3 h-3" />
                     </button>
                 </Badge>
             ))}
             <Input
+                aria-label={label}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleKeyDown}
                 onBlur={addTag}
                 placeholder={value.length === 0 ? placeholder : ""}
-                className="flex-1 min-w-[120px] border-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 text-sm px-1"
+                className="h-8 min-w-24 flex-1 border-0 bg-transparent px-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
         </div>
     )

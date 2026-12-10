@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180">
-  <rect width="180" height="180" rx="38" fill="#111111"/>
-  <text x="90" y="119" text-anchor="middle" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="118" font-weight="700" letter-spacing="-6">p8</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <style>
+    svg { color: #000; }
+    @media (prefers-color-scheme: dark) { svg { color: #fafafa; } }
+  </style>
+  <path fill="currentColor" fill-rule="evenodd" d="M8 19A11 11 0 0 1 19 8h24L32 19H21a2 2 0 0 0-2 2v11L8 43V19Z M56 45A11 11 0 0 1 45 56H21l11-11h11a2 2 0 0 0 2-2V32l11-11v24Z M17 42l25-25 5 5-25 25z"/>
 </svg>

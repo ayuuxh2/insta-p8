@@ -1,80 +1,107 @@
 "use client"
 
-import type React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { ArrowUpRight, ChevronLeft, ChevronRight, Home, LifeBuoy, LogOut, MessageCircle, MessagesSquare, Settings2, ChartNoAxesCombined, Zap } from "lucide-react"
-import { cn } from "@/lib/utils"
+import type { ReactElement } from "react"
+import { ChevronRight, LifeBuoy } from "lucide-react"
 import { ThemeToggle } from "@/components/theme-toggle"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { WorkspaceIcon } from "@/components/ui/workspace-icon"
+import { useDashboardSession } from "@/hooks/use-dashboard-session"
+import { cn } from "@/lib/utils"
 
-const NAV = [
-  { href: "/dashboard", label: "Overview", icon: Home },
-  { href: "/dashboard/automations", label: "Auto replies", icon: Zap },
-  { href: "/dashboard/inbox", label: "Conversations", icon: MessageCircle },
-  { href: "/dashboard/ice-breakers", label: "Conversation starters", icon: MessagesSquare },
-  { href: "/dashboard/analytics", label: "Insights", icon: ChartNoAxesCombined },
-]
+const navItems = [
+  { href: "/dashboard", label: "Overview", icon: "home-01" },
+  { href: "/dashboard/automations", label: "Automations", icon: "workflow-square-01" },
+  { href: "/dashboard/inbox", label: "Inbox", icon: "inbox" },
+  { href: "/dashboard/analytics", label: "Insights", icon: "chart-bar-line" },
+  { href: "/dashboard/ice-breakers", label: "Conversation starters", icon: "message-01" },
+  { href: "/dashboard/settings", label: "Settings", icon: "settings-01" },
+] as const
 
-interface SidebarProps extends React.HTMLAttributes<HTMLDivElement> {
-  username?: string
-  profilePic?: string | null
-  onLogout?: () => void
+interface SidebarProps {
+  className?: string
   onNavigate?: () => void
   collapsed?: boolean
   onToggle?: () => void
 }
 
-export function Sidebar({ className, username = "creator", profilePic, onLogout, onNavigate, collapsed = false, onToggle, ...props }: SidebarProps) {
-  const pathname = usePathname()
+const quietIcon = "grid size-9 shrink-0 place-items-center rounded-full text-[var(--sidebar-muted-foreground)] hover:text-sidebar-foreground"
 
+export function Sidebar({ className, onNavigate, collapsed = false, onToggle }: SidebarProps) {
+  const pathname = usePathname()
+  const { username, profilePic, logout, needsReconnect, sendingPaused } = useDashboardSession()
+  const connection = needsReconnect ? "Reconnect needed" : sendingPaused ? "Sending paused" : "Connected"
+  const collapseLabel = collapsed ? "Expand sidebar" : "Collapse sidebar"
+  const iconButton = cn(quietIcon, collapsed && "size-11")
+  const hint = (label: string, trigger: ReactElement) => collapsed ? (
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+      <TooltipContent side="right" sideOffset={12} className="rounded-lg">{label}</TooltipContent>
+    </Tooltip>
+  ) : trigger
   const itemClass = (active: boolean) => cn(
-    "relative flex h-10 items-center rounded-lg text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-    collapsed ? "justify-center px-0" : "gap-3 px-3",
-    active ? "bg-sidebar-accent font-medium text-sidebar-foreground" : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
+    "flex items-center rounded-full text-sm transition-colors",
+    collapsed ? "size-11 justify-center" : "min-h-10 gap-2.5 px-3",
+    active ? "bg-sidebar-accent font-semibold text-sidebar-accent-foreground" : "font-medium text-[var(--sidebar-muted-foreground)] hover:text-sidebar-foreground",
   )
 
   return (
-    <aside className={cn("flex flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground", className)} {...props}>
-      <div className={cn("flex h-20 shrink-0 items-center", collapsed ? "justify-center" : "px-4")}>
-        <Link href="/dashboard" onClick={onNavigate} aria-label="insta-p8 home" className={cn("flex items-center gap-2.5 rounded-lg", !collapsed && "px-2")}>
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-sidebar-primary text-[15px] font-semibold tracking-tighter text-sidebar-primary-foreground">p8</span>
-          {!collapsed && <span className="text-base font-semibold tracking-[-0.04em]">insta-p8</span>}
+    <aside className={cn("flex min-h-0 flex-col bg-sidebar text-sidebar-foreground", className)}>
+      <div className={cn("flex shrink-0 items-center pt-4", collapsed ? "flex-col gap-1 pb-2" : "justify-between gap-2 px-4 pb-4")}>
+        <Link href="/dashboard" onClick={onNavigate} aria-label="Insta-P8 overview" className="flex min-w-0 items-center gap-2.5 rounded-xl">
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><span aria-hidden="true" className="brand-mark size-6" /></span>
+          {!collapsed && <span className="truncate text-base font-semibold tracking-tight">insta-p8</span>}
         </Link>
-        {!collapsed && onToggle && <button onClick={onToggle} aria-label="Collapse sidebar" title="Collapse sidebar" className="ml-auto flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"><ChevronLeft className="size-4" /></button>}
+        {onToggle && <button type="button" onClick={onToggle} aria-label={collapseLabel}
+          aria-expanded={!collapsed} aria-controls="desktop-dashboard-navigation" title={collapseLabel} className={iconButton}>
+          {collapsed ? <ChevronRight className="size-[18px]" aria-hidden="true" />
+            : <WorkspaceIcon name="sidebar-left" className="size-[18px]" />}
+        </button>}
       </div>
 
-      {collapsed && onToggle && <div className="px-3 pt-3"><button onClick={onToggle} aria-label="Expand sidebar" title="Expand sidebar" className="flex size-10 w-full items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"><ChevronRight className="size-4" /></button></div>}
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-2.5 pb-2.5">
+        <nav id={onToggle ? "desktop-dashboard-navigation" : undefined}
+          className={cn("grid gap-1", collapsed ? "justify-items-center py-1" : "p-1")} aria-label="Dashboard navigation">
+          {navItems.map(({ href, label, icon }) => {
+            const active = pathname === href || (href !== "/dashboard" && pathname.startsWith(href + "/"))
+            return <div key={href}>
+              {hint(label, <Link href={href} onClick={onNavigate} aria-current={active ? "page" : undefined}
+                aria-label={collapsed ? label : undefined} className={itemClass(active)}>
+                <WorkspaceIcon name={icon} className={cn("shrink-0", collapsed ? "size-5" : "size-[18px]")} />
+                {!collapsed && <span className="truncate">{label}</span>}
+              </Link>)}
+            </div>
+          })}
+        </nav>
 
-      <nav className="flex-1 space-y-1.5 overflow-y-auto px-3 py-4" aria-label="Dashboard navigation">
-        {NAV.map(item => {
-          const active = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href + "/"))
-          const Icon = item.icon
-          return <Link key={item.href} href={item.href} onClick={onNavigate} aria-current={active ? "page" : undefined} aria-label={collapsed ? item.label : undefined} title={collapsed ? item.label : undefined} className={itemClass(active)}>
-            <Icon className="size-[17px] shrink-0" strokeWidth={1.6} aria-hidden="true" />
-            {!collapsed && <span className="truncate">{item.label}</span>}
-          </Link>
-        })}
-
-        <div className="py-3" />
-
-        <Link href="/dashboard/settings" onClick={onNavigate} aria-current={pathname === "/dashboard/settings" ? "page" : undefined} aria-label={collapsed ? "Preferences" : undefined} title={collapsed ? "Preferences" : undefined} className={itemClass(pathname === "/dashboard/settings")}>
-          <Settings2 className="size-[17px] shrink-0" strokeWidth={1.6} aria-hidden="true" />
-          {!collapsed && <span>Preferences</span>}
-        </Link>
-        <a href="https://t.me/instagramautomationp8" target="_blank" rel="noopener noreferrer" aria-label={collapsed ? "Help and support" : undefined} title={collapsed ? "Help and support" : undefined} className={itemClass(false)}>
-          <LifeBuoy className="size-[17px] shrink-0" strokeWidth={1.6} aria-hidden="true" />
-          {!collapsed && <span>Help and support</span>}
-          {!collapsed && <ArrowUpRight className="ml-auto size-3.5 opacity-50" aria-hidden="true" />}
-        </a>
-      </nav>
-
-      <div className="shrink-0 p-3">
-        {!collapsed && <div className="mb-3 flex items-center justify-between px-1"><span className="text-xs text-muted-foreground">Appearance</span><ThemeToggle className="h-7 w-14" /></div>}
-        <div className={cn("flex items-center border-t border-sidebar-border px-1 pt-4 pb-1", collapsed ? "justify-center" : "gap-2.5")}>
-          <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-sidebar-primary text-xs font-semibold text-sidebar-primary-foreground">
-            {profilePic ? <img src={profilePic} alt={username} className="size-full object-cover" /> : username.charAt(0).toUpperCase()}
+        <div className={cn("mt-auto", collapsed ? "grid gap-2" : "space-y-2")}>
+          <div className={cn("flex items-center justify-between", collapsed && "flex-col gap-1")}>
+            {hint("Email support", <a href="mailto:support@ayuuxh.com" aria-label="Email support at support@ayuuxh.com"
+              title={collapsed ? undefined : "support@ayuuxh.com"} className={itemClass(false)}>
+              <LifeBuoy className={cn("shrink-0", collapsed ? "size-5" : "size-4")} strokeWidth={1.8} aria-hidden="true" />
+              {!collapsed && <span>Support</span>}
+            </a>)}
+            <ThemeToggle className={iconButton} />
           </div>
-          {!collapsed && <><div className="min-w-0 flex-1"><p className="truncate text-xs font-medium">@{username}</p><p className="mt-1 flex items-center gap-1.5 text-[10px] text-muted-foreground"><span className="size-1 rounded-full bg-success" />Connected</p></div><button onClick={onLogout} aria-label="Log out" title="Log out" className="flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar hover:text-destructive"><LogOut className="size-3.5" /></button></>}
+          <div className={cn("flex items-center gap-1", collapsed ? "flex-col border-t border-sidebar-border pt-2" : "rounded-2xl bg-sidebar-accent p-1")}>
+            {hint("@" + username + " · " + connection, <Link href="/dashboard/settings" onClick={onNavigate}
+              aria-label={collapsed ? "Instagram account settings, " + connection : undefined}
+              className={cn("flex items-center", collapsed ? "size-11 justify-center rounded-full" : "min-w-0 flex-1 gap-2 rounded-xl p-1.5")}>
+              <span className={cn("grid size-8 shrink-0 place-items-center overflow-hidden rounded-full text-xs font-semibold",
+                collapsed ? "bg-sidebar-accent" : "bg-sidebar")}>
+                {profilePic ? <img src={profilePic} alt="" className="size-full object-cover" /> : username?.charAt(0).toUpperCase()}
+              </span>
+              {!collapsed && <span className="min-w-0">
+                <span className="block truncate text-xs font-semibold">@{username}</span>
+                <span role="status" className="block truncate text-[11px] text-[var(--sidebar-muted-foreground)]">{connection}</span>
+              </span>}
+            </Link>)}
+            {hint("Sign out", <button type="button" onClick={logout} aria-label="Sign out"
+              title={collapsed ? undefined : "Sign out"} className={iconButton}>
+              <WorkspaceIcon name="logout-01" className={collapsed ? "size-[18px]" : "size-4"} />
+            </button>)}
+          </div>
         </div>
       </div>
     </aside>

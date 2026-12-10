@@ -1,319 +1,192 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import Link from "next/link"
+import { useEffect, useRef, useState } from "react"
+import { Copy, Pause, Pencil, Play, Trash2 } from "lucide-react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Switch } from "@/components/ui/switch"
-import {
-  Trash2, Globe, Instagram, Zap, ArrowRight, Lock, MessageCircle, Send,
-  Pencil, Copy, Image as ImageIcon, Megaphone, EyeOff, Timer,
-} from "lucide-react"
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { WorkspaceIcon } from "@/components/ui/workspace-icon"
+import { PastComments } from "@/components/dashboard/PastComments"
+import { automationTriggers } from "@/components/dashboard/automation-triggers"
 import type { Automation } from "@/lib/types"
 import { automationPostIds } from "@/lib/automation-posts"
 import { parseContent } from "@/lib/automation-matching"
-import { PastComments } from "@/components/dashboard/PastComments"
-import { toast } from "sonner"
+import { cn } from "@/lib/utils"
+import styles from "@/app/dashboard/dashboard.module.css"
 
 interface AutomationListProps {
   automations: Automation[]
-  onDelete: (id: string) => void
-  onEdit: (rule: Automation) => void
-  onChanged: () => void
   userId: string
+  onSaved: (rule: Automation) => void
+  onDeleted: (id: string) => void
 }
 
-export function AutomationList({ automations, onDelete, onEdit, onChanged, userId }: AutomationListProps) {
+export function AutomationList({ automations, userId, onSaved, onDeleted }: AutomationListProps) {
   const [mediaMap, setMediaMap] = useState<Record<string, string>>({})
-
-  const globalRules = automations.filter((rule) => !automationPostIds(rule.specific_media_id).length)
-  const postSpecificRules = automations.filter((rule) => automationPostIds(rule.specific_media_id).length)
+  const hasSelectedPosts = automations.some(rule => automationPostIds(rule.specific_media_id).length > 0)
 
   useEffect(() => {
-    if (!userId || postSpecificRules.length === 0) return
-    const fetchMedia = async () => {
-      try {
-        const res = await fetch(`/api/instagram/media?userId=${userId}`)
-        const data = await res.json()
-        if (data.data && Array.isArray(data.data)) {
-          const map: Record<string, string> = {}
-          data.data.forEach((item: any) => { map[item.id] = item.thumbnail_url || item.media_url })
-          setMediaMap(map)
-        }
-      } catch (e) { console.error("Failed to load thumbnails", e) }
-    }
-    fetchMedia()
-  }, [userId, automations.length])
+    if (!hasSelectedPosts) return
+    const controller = new AbortController()
+    fetch("/api/instagram/media?" + new URLSearchParams({ userId }), { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return
+        const { data } = await response.json()
+        if (!Array.isArray(data) || controller.signal.aborted) return
+        const media = data as Array<{ id: string; image_url?: string }>
+        setMediaMap(Object.fromEntries(media.flatMap(item => item.image_url ? [[item.id, item.image_url]] : [])))
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [userId, hasSelectedPosts])
 
-  const handleToggle = async (rule: Automation, active: boolean) => {
-    const res = await fetch("/api/automations", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: rule.id, is_active: active }),
-    })
-    if (res.ok) {
-      toast.success(active ? "Automation enabled" : "Automation paused")
-      onChanged()
-    } else {
-      toast.error("Failed to update")
-    }
-  }
-
-  const handleDuplicate = async (rule: Automation) => {
-    const res = await fetch("/api/automations", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: rule.id, action: "duplicate" }),
-    })
-    if (res.ok) {
-      toast.success("Duplicated — the copy starts paused")
-      onChanged()
-    } else {
-      toast.error("Failed to duplicate")
-    }
-  }
-
-  if (automations.length === 0) {
-    return (
-        <div className="rounded-xl border border-border bg-card p-12 text-center">
-        <div className="w-16 h-16 mx-auto mb-4 rounded-2xl flex items-center justify-center border border-border bg-muted">
-          <Zap className="w-7 h-7 text-muted-foreground" />
-        </div>
-        <h3 className="text-base font-bold text-foreground mb-1">No automations yet</h3>
-        <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-          Create your first automation above — it just takes 30 seconds.
-        </p>
-      </div>
-    )
-  }
-
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xs font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-          Rules
-          <span className="bg-secondary text-secondary-foreground px-2 py-0.5 rounded-full text-[10px]">
-            {automations.length}
-          </span>
-        </h2>
-      </div>
-
-      <div className="space-y-3">
-        {globalRules.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-accent-blue ml-1">
-              <Globe className="w-3 h-3" /> Global
-            </div>
-            {globalRules.map((rule, idx) => (
-              <RuleCard key={rule.id} rule={rule} onDelete={onDelete} onEdit={onEdit} onToggle={handleToggle} onDuplicate={handleDuplicate} index={idx} />
-            ))}
-          </div>
-        )}
-
-        {postSpecificRules.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-accent-pink ml-1">
-              <Instagram className="w-3 h-3" /> Post Specific
-            </div>
-            {postSpecificRules.map((rule, idx) => {
-              const posts = automationPostIds(rule.specific_media_id)
-              return <RuleCard key={rule.id} rule={rule} onDelete={onDelete} onEdit={onEdit} onToggle={handleToggle} onDuplicate={handleDuplicate} index={idx} mediaUrl={posts.map((id) => mediaMap[id]).find(Boolean)} isSpecific />
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  )
+  return <ul className="divide-y divide-border" aria-label="Automation rules">
+    {automations.map(rule => {
+      const posts = automationPostIds(rule.specific_media_id)
+      const thumbnail = posts.map(id => mediaMap[id]).find(Boolean)
+      return <AutomationRow key={rule.id} rule={rule} posts={posts} thumbnail={thumbnail} onSaved={onSaved} onDeleted={onDeleted} />
+    })}
+  </ul>
 }
 
-function RuleCard({ rule, onDelete, onEdit, onToggle, onDuplicate, index, isSpecific, mediaUrl }: {
+const actionMessages = {
+  pause: ["Automation paused", "Could not pause this automation"],
+  resume: ["Automation resumed", "Could not resume this automation"],
+  duplicate: ["Paused copy created", "Could not duplicate this automation"],
+  delete: ["Automation deleted", "Could not delete this automation"],
+} as const
+
+function AutomationRow({ rule, posts, thumbnail, onSaved, onDeleted }: {
   rule: Automation
-  onDelete: (id: string) => void
-  onEdit: (rule: Automation) => void
-  onToggle: (rule: Automation, active: boolean) => void
-  onDuplicate: (rule: Automation) => void
-  index: number
-  isSpecific?: boolean
-  mediaUrl?: string
+  posts: string[]
+  thumbnail?: string
+  onSaved: AutomationListProps["onSaved"]
+  onDeleted: AutomationListProps["onDeleted"]
 }) {
   const [confirming, setConfirming] = useState(false)
   const [showPastComments, setShowPastComments] = useState(false)
-  const keywords = rule.trigger_value.split(",").map(k => k.trim()).filter(Boolean)
-  const content = parseContent(rule.response_content)
-  const isCard = !!content.card
-  const isMedia = !!content.media
-  const message = content.text_buttons?.text || content.message || ""
-  const responsePreview = content.card
-    ? content.card.title
-    : content.media
-      ? `${content.media.type} attachment`
-      : message.slice(0, 50) + (message.length > 50 ? "..." : "")
+  const [pending, setPending] = useState(false)
+  const busy = useRef(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const commentsHeading = useRef<HTMLHeadingElement>(null)
+  const focusComments = useRef(false)
+  const source = automationTriggers[rule.trigger_source] ?? automationTriggers.comment
+  const isActive = rule.is_active !== false
+  const editHref = "/dashboard/automations?edit=" + encodeURIComponent(rule.id)
+  const keywords = rule.trigger_type === "keyword"
+    ? rule.trigger_value.split(",").map(keyword => keyword.trim()).filter(keyword => keyword && keyword !== "*")
+    : []
+  const description = [
+    source.label,
+    ...(rule.trigger_source === "comment" ? [posts.length ? `${posts.length} selected ${posts.length === 1 ? "post" : "posts"}` : "All posts and reels"] : []),
+    ...(keywords.length ? [keywords.slice(0, 2).join(", ") + (keywords.length > 2 ? ` +${keywords.length - 2}` : "")] : []),
+  ].join(" · ")
+  const canReviewComments = isActive && posts.length > 0 && rule.trigger_source === "comment"
+    && rule.trigger_type === "keyword" && parseContent(rule.response_content).reply_mode !== "public_only"
 
-  const replyMode = content.reply_mode
-  const isPaused = rule.is_active === false
-  const posts = automationPostIds(rule.specific_media_id)
-  const canReviewComments = posts.length > 0 && !isPaused && rule.trigger_source === "comment"
-    && rule.trigger_type === "keyword" && replyMode !== "public_only"
+  async function changeRule(action: keyof typeof actionMessages) {
+    if (busy.current) return
+    busy.current = true
+    setPending(true)
+    const [success, failure] = actionMessages[action]
+    try {
+      if (action === "delete") {
+        const response = await fetch("/api/automations?" + new URLSearchParams({ id: rule.id }), { method: "DELETE" })
+        if (!response.ok) throw new Error(failure)
+        setConfirming(false)
+        onDeleted(rule.id)
+      } else {
+        const changes = action === "duplicate" ? { action } : { is_active: action === "resume" }
+        const response = await fetch("/api/automations", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: rule.id, ...changes }),
+        })
+        if (!response.ok) throw new Error(failure)
+        onSaved(await response.json())
+      }
+      toast.success(success)
+    } catch {
+      toast.error(failure)
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
 
-  return (
-    <div
-      className={`group p-4 rounded-xl border transition-all duration-200 ${
-        isPaused
-          ? "border-border bg-muted opacity-70"
-          : "border-border bg-card hover:bg-accent hover:border-foreground/20"
-      }`}
-      style={{ animationDelay: `${index * 60}ms` }}
-    >
-      <div className="flex items-start gap-3">
-        {isSpecific ? (
-          <div className="w-10 h-10 rounded-lg overflow-hidden bg-muted shrink-0 border border-border">
-            {mediaUrl ? (
-              <img src={mediaUrl} alt="" className="w-full h-full object-cover" />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center">
-                <Instagram className="w-4 h-4 text-muted-foreground" />
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0 bg-accent-blue/10 border border-accent-blue/30">
-            <Globe className="w-4 h-4 text-accent-blue" />
-          </div>
-        )}
-
-        <div className="flex-1 min-w-0 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-sm font-bold text-foreground truncate">{rule.name}</h4>
-            <div className="flex items-center gap-1 shrink-0">
-              {confirming ? (
-                <div className="flex items-center gap-1 animate-in fade-in">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setConfirming(false)}
-                    className="h-7 text-xs text-muted-foreground hover:text-foreground"
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => onDelete(rule.id)}
-                    className="h-7 text-xs bg-destructive text-destructive-foreground hover:opacity-90"
-                  >
-                    Delete
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  {/* Edit / Duplicate / Delete are ALWAYS visible (no hover reveal) */}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => onEdit(rule)}
-                    title="Edit"
-                    aria-label={`Edit ${rule.name}`}
-                    className="h-7 w-7 text-foreground/70 hover:text-foreground hover:bg-accent transition-colors"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => onDuplicate(rule)}
-                    title="Duplicate"
-                    aria-label={`Duplicate ${rule.name}`}
-                    className="h-7 w-7 text-foreground/70 hover:text-foreground hover:bg-accent transition-colors"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setConfirming(true)}
-                    title="Delete"
-                    aria-label={`Delete ${rule.name}`}
-                    className="h-7 w-7 text-foreground/70 hover:text-destructive hover:bg-destructive/10 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
-                  <Switch
-                    checked={!isPaused}
-                    onCheckedChange={(v) => onToggle(rule, v)}
-                    aria-label={isPaused ? "Resume automation" : "Pause automation"}
-                    title={isPaused ? "Resume automation" : "Pause automation"}
-                    className="ml-1 scale-90"
-                  />
-                </>
-              )}
-            </div>
-          </div>
-          {posts.length > 1 && <p className="text-xs text-muted-foreground">{posts.length} posts and reels</p>}
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1 flex-wrap">
-              {keywords.slice(0, 3).map((kw, i) => (
-                <Badge
-                  key={i}
-                  variant="secondary"
-                  className="bg-secondary text-secondary-foreground border border-border text-[10px] font-mono-ui px-1.5 py-0"
-                >
-                  {kw}
-                </Badge>
-              ))}
-              {keywords.length > 3 && (
-                <span className="text-[10px] text-muted-foreground">+{keywords.length - 3}</span>
-              )}
-            </div>
-
-            <ArrowRight className="w-3 h-3 text-muted-foreground shrink-0" />
-
-            <div className="flex items-center gap-1.5">
-              {isCard ? (
-                <Send className="w-3 h-3 text-accent-blue" />
-              ) : isMedia ? (
-                <ImageIcon className="w-3 h-3 text-accent-pink" />
-              ) : (
-                <MessageCircle className="w-3 h-3 text-accent-yellow-foreground dark:text-accent-yellow" />
-              )}
-              <span className="text-[11px] text-muted-foreground truncate max-w-[120px]">{responsePreview}</span>
-            </div>
-
-            {replyMode === "dm_only" && (
-              <Badge variant="secondary" className="bg-accent-blue/10 text-accent-blue border border-accent-blue/30 text-[10px] px-1.5 py-0">
-                <EyeOff className="w-2.5 h-2.5 mr-0.5" /> DM only
-              </Badge>
-            )}
-            {replyMode === "public_only" && (
-              <Badge variant="secondary" className="bg-accent-pink/10 text-accent-pink border border-accent-pink/30 text-[10px] px-1.5 py-0">
-                <Megaphone className="w-2.5 h-2.5 mr-0.5" /> Public only
-              </Badge>
-            )}
-            {!!content.delay_seconds && content.delay_seconds > 0 && (
-              <Badge variant="secondary" className="bg-secondary text-secondary-foreground border border-border text-[10px] px-1.5 py-0">
-                <Timer className="w-2.5 h-2.5 mr-0.5" /> {content.delay_seconds}s
-              </Badge>
-            )}
-            {content.check_follow && (
-                <Badge variant="secondary" className="bg-secondary text-secondary-foreground border border-border text-[10px] px-1.5 py-0">
-                <Lock className="w-2.5 h-2.5 mr-0.5" /> Follow
-              </Badge>
-            )}
-            {isPaused && (
-              <Badge variant="secondary" className="bg-muted text-muted-foreground border border-border text-[10px] px-1.5 py-0">
-                Paused
-              </Badge>
-            )}
-          </div>
-          {canReviewComments && (
-            <div className="space-y-2">
-              <Button type="button" variant="outline" size="sm" aria-expanded={showPastComments}
-                onClick={() => setShowPastComments((show) => !show)}>
-                {showPastComments ? "Hide past comments" : "Review past comments"}
-              </Button>
-              {showPastComments && <PastComments key={posts.join(",")} ruleId={rule.id} posts={posts} />}
-            </div>
-          )}
-        </div>
-      </div>
+  return <li aria-busy={pending}>
+    <div className="grid min-h-[4.5rem] grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3 py-2 sm:gap-4 sm:px-5">
+      <Link href={editHref} className={cn(styles.row, "w-full px-0 py-0")} aria-label={`Edit ${rule.name}`}>
+        <span className={cn(styles.iconTile, "overflow-hidden")}>
+          {thumbnail ? <img alt="" src={thumbnail} loading="lazy" className="size-full object-cover" />
+            : <WorkspaceIcon name={source.icon} className="size-[18px]" />}
+        </span>
+        <span className={styles.rowText}>
+          <strong title={rule.name}>{rule.name}</strong>
+          <small title={description}>{description}</small>
+        </span>
+      </Link>
+      <span className={styles.status} data-active={isActive}>{isActive ? "Active" : "Paused"}</span>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button ref={menuButton} type="button" variant="ghost" size="icon"
+            className="size-11 rounded-full text-muted-foreground hover:bg-transparent hover:text-foreground"
+            aria-label={`Actions for ${rule.name}`} disabled={pending}>
+            <WorkspaceIcon name="more-horizontal" className="size-5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className={cn(styles.palette, "rounded-xl bg-card p-1.5 text-foreground")}
+          onCloseAutoFocus={event => {
+            if (confirming) event.preventDefault()
+            if (focusComments.current) {
+              event.preventDefault()
+              commentsHeading.current?.focus()
+              focusComments.current = false
+            }
+          }}>
+          <DropdownMenuItem asChild><Link href={editHref}><Pencil aria-hidden="true" />Edit</Link></DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void changeRule(isActive ? "pause" : "resume")}>
+            {isActive ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+            {isActive ? "Pause" : "Resume"}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void changeRule("duplicate")}><Copy aria-hidden="true" />Duplicate</DropdownMenuItem>
+          {canReviewComments && <DropdownMenuItem onSelect={() => {
+            focusComments.current = true
+            setShowPastComments(true)
+          }}>
+            <WorkspaceIcon name="message-01" className="size-4" />Review past comments
+          </DropdownMenuItem>}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}><Trash2 aria-hidden="true" />Delete</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
-  )
+    {showPastComments && canReviewComments && <section className="space-y-2 px-3 pb-4 sm:px-5">
+      <div className="flex items-center justify-between gap-2">
+        <h2 ref={commentsHeading} tabIndex={-1} className="text-sm font-semibold">Past comments</h2>
+        <Button type="button" variant="ghost" className="rounded-full" onClick={() => {
+          setShowPastComments(false)
+          menuButton.current?.focus()
+        }}>Close</Button>
+      </div>
+      <PastComments key={posts.join(",")} ruleId={rule.id} posts={posts} />
+    </section>}
+    <AlertDialog open={confirming} onOpenChange={open => { if (!busy.current) setConfirming(open) }}>
+      <AlertDialogContent className={cn(styles.palette, "rounded-2xl bg-card text-foreground")}
+        onCloseAutoFocus={event => { event.preventDefault(); menuButton.current?.focus() }}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete automation?</AlertDialogTitle>
+          <AlertDialogDescription>“{rule.name}” will stop running and be permanently removed.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="rounded-full" disabled={pending}>Cancel</AlertDialogCancel>
+          <Button type="button" variant="destructive" className="rounded-full" disabled={pending} onClick={() => void changeRule("delete")}>
+            {pending ? "Deleting…" : "Delete"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  </li>
 }

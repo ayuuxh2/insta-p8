@@ -238,6 +238,13 @@ body {
   background-image: none;
 }
 
+.brand-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  background-color: currentColor;
+  mask: url("/icon.svg?v=pivot") center / contain no-repeat;
+}
+
 .dashboard-canvas [class*="backdrop-"] {
   backdrop-filter: none !important;
 }

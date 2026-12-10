@@ -1,37 +1,17 @@
 import type React from "react"
 import type { Metadata } from "next"
-import { Oswald } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import "./globals.css"
 import { Toaster } from "@/components/ui/sonner"
 import { ThemeProvider } from "@/components/theme-provider"
 
-const oswald = Oswald({
-  subsets: ["latin"],
-  weight: "variable",
-  variable: "--font-oswald",
-  display: "swap",
-})
 
 export const metadata: Metadata = {
-  title: "InstaAuto â€” Instagram Automation",
+  title: "Insta-P8 | Instagram Automation",
   description: "Auto-reply to comments, DMs, and stories with keyword triggers.",
   icons: {
-    icon: [
-      {
-        url: "/icon-light-32x32.png?v=p8-mono",
-        media: "(prefers-color-scheme: light)",
-      },
-      {
-        url: "/icon-dark-32x32.png?v=p8-mono",
-        media: "(prefers-color-scheme: dark)",
-      },
-      {
-        url: "/icon.svg?v=p8-mono",
-        type: "image/svg+xml",
-      },
-    ],
-    apple: "/apple-icon.png?v=p8-mono",
+    icon: { url: "/icon.svg?v=pivot", type: "image/svg+xml" },
+    apple: "/apple-icon.png?v=pivot",
   },
 }
 
@@ -62,7 +42,7 @@ export default function RootLayout({
         {/* Pre-hydration theme bootstrap â€” prevents flash of wrong theme */}
         <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
       </head>
-      <body className={`${oswald.variable} font-sans antialiased bg-background text-foreground`} suppressHydrationWarning>
+      <body className="font-sans antialiased bg-background text-foreground" suppressHydrationWarning>
         <ThemeProvider>
           {children}
         </ThemeProvider>

@@ -1,7 +1,8 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { useInstagramSession } from "@/hooks/use-instagram-session"
+import { useDashboardSession } from "@/hooks/use-dashboard-session"
+import { DashboardPageHeader } from "@/components/layout/dashboard-page-header"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -11,28 +12,33 @@ import { toast } from "sonner"
 type IceBreakerRow = { id?: string; question: string; response: string }
 
 export function IceBreakersManager() {
-    const { userId, isLoading } = useInstagramSession()
+    const { userId } = useDashboardSession()
     const [breakers, setBreakers] = useState<IceBreakerRow[]>([])
     const [saving, setSaving] = useState(false)
     const [fetching, setFetching] = useState(true)
 
+    const [failed, setFailed] = useState(false)
+    const [attempt, setAttempt] = useState(0)
+
     useEffect(() => {
+        setFailed(false)
+        setFetching(true)
         if (!userId) return
         fetch(`/api/ice-breakers?userId=${userId}`)
-            .then(res => res.json())
+            .then(res => { if (!res.ok) throw new Error(); return res.json() })
             .then(data => {
                 if (Array.isArray(data)) setBreakers(data)
                 setFetching(false)
             })
-            .catch(err => {
-                console.error(err)
+            .catch(() => {
+                setFailed(true)
                 setFetching(false)
             })
-    }, [userId])
+    }, [userId, attempt])
 
     const handleAdd = () => {
         if (breakers.length >= 4) {
-            toast.error("Maximum 4 Ice Breakers allowed by Instagram")
+            toast.error("Instagram allows up to four conversation starters.")
             return
         }
         setBreakers([...breakers, { question: "", response: "" }])
@@ -66,7 +72,8 @@ export function IceBreakersManager() {
             })
             const data = await res.json()
             if (data.success) {
-                toast.success("Ice Breakers saved & synced usually!")
+                if (data.warning) toast.warning(data.warning)
+                else toast.success("Conversation starters synced")
             } else {
                 toast.error("Failed to save")
             }
@@ -77,60 +84,29 @@ export function IceBreakersManager() {
         }
     }
 
-    if (isLoading) {
-            return (
-                <div className="p-10 flex justify-center">
-                    <Loader2 className="animate-spin text-accent-yellow-foreground dark:text-accent-yellow" />
-                </div>
-            )
-        }
-
-        if (!userId) {
-            return (
-                <div className="space-y-6 max-w-2xl mx-auto">
-                    <div className="text-center py-10 border border-border rounded-xl text-muted-foreground bg-card">
-                        <p className="text-sm font-medium">Not connected</p>
-                        <p className="text-xs mt-1">Connect your Instagram account to manage Ice Breakers.</p>
-                    </div>
-                </div>
-            )
-        }
-
-        if (fetching && !breakers.length) {
-            return (
-                <div className="p-10 flex justify-center">
-                    <Loader2 className="animate-spin text-accent-yellow-foreground dark:text-accent-yellow" />
-                </div>
-            )
-        }
-
     return (
-        <div className="space-y-6 max-w-4xl mx-auto">
-            <div className="flex items-center justify-between">
-                <div>
-                    <h2 className="text-3xl font-semibold tracking-[-0.03em] text-foreground">Conversation starters</h2>
-                    <p className="text-muted-foreground text-sm">
-                        Questions people see when they start a chat with you.
-                    </p>
-                </div>
+        <div className="max-w-3xl">
+            <DashboardPageHeader title="Conversation starters" description="Questions people see when they start a chat with you.">
                 <Button
                     onClick={handleSave}
-                    disabled={saving}
-                    className="bg-primary text-primary-foreground hover:opacity-90 font-bold"
+                    disabled={!userId || saving || fetching || failed}
+                    className="rounded-full bg-primary text-primary-foreground font-semibold"
                 >
                     {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
-                    Save & Sync
+                    Save to Instagram
                 </Button>
-            </div>
-
+            </DashboardPageHeader>
+            {failed ? <p role="alert">Conversation starters couldn’t load. <button className="underline" onClick={() => setAttempt(n => n + 1)}>Try again</button></p>
+            : fetching ? <p role="status" className="text-sm text-muted-foreground">Loading conversation starters…</p>
+            : <div className="space-y-6">
             <div className="space-y-4">
                 {breakers.map((item, idx) => (
                     <div key={idx} className="bg-card border border-border p-4 rounded-xl space-y-3 relative group">
                         <div className="flex justify-between items-start gap-4">
                             <div className="flex-1 space-y-3">
                                 <div>
-                                    <label className="text-xs text-muted-foreground font-semibold uppercase">Question</label>
-                                    <Input
+                                    <label htmlFor={`question-${idx}`} className="text-sm font-medium">Question</label>
+                                    <Input id={`question-${idx}`}
                                         value={item.question}
                                         onChange={e => handleChange(idx, "question", e.target.value)}
                                         placeholder="e.g., What are your prices?"
@@ -139,8 +115,8 @@ export function IceBreakersManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="text-xs text-muted-foreground font-semibold uppercase">Auto-Response</label>
-                                    <Textarea
+                                    <label htmlFor={`reply-${idx}`} className="text-sm font-medium">Automatic reply</label>
+                                    <Textarea id={`reply-${idx}`}
                                         value={item.response}
                                         onChange={e => handleChange(idx, "response", e.target.value)}
                                         placeholder="The reply users will receive..."
@@ -153,7 +129,7 @@ export function IceBreakersManager() {
                                 variant="ghost"
                                 size="icon"
                                 onClick={() => handleRemove(idx)}
-                                aria-label="Remove ice breaker"
+                                aria-label="Remove conversation starter"
                                 className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                             >
                                 <Trash2 className="w-4 h-4" />
@@ -164,7 +140,7 @@ export function IceBreakersManager() {
 
                 {breakers.length === 0 && (
                     <div className="text-center py-10 border border-border rounded-xl text-muted-foreground bg-card">
-                        No ice breakers yet. Add one to get started!
+                        Add a question people can tap to start a conversation.
                     </div>
                 )}
 
@@ -174,7 +150,7 @@ export function IceBreakersManager() {
                         onClick={handleAdd}
                         className="w-full border-border bg-card hover:bg-accent text-muted-foreground hover:text-foreground"
                     >
-                        <Plus className="w-4 h-4 mr-2" /> Add Question
+                        <Plus className="w-4 h-4 mr-2" /> Add question
                     </Button>
                 )}
             </div>
@@ -182,9 +158,10 @@ export function IceBreakersManager() {
             <div className="bg-muted border border-border p-4 rounded-xl flex gap-3 text-sm text-foreground">
                 <RefreshCw className="w-5 h-5 shrink-0 text-muted-foreground" />
                 <p>
-                    Changes made here are automatically synced to your Instagram Profile. It may take a few minutes for them to appear for all users.
+                    After you save, it may take a few minutes for Instagram to show your changes.
                 </p>
             </div>
+            </div>}
         </div>
     )
 }

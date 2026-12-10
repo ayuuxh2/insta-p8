@@ -1,157 +1,71 @@
 "use client"
+
 import { useEffect, useState } from "react"
-import { Brain, Loader2 } from "lucide-react"
+import { Switch } from "@/components/ui/switch"
+import { toast } from "sonner"
+
+type Preferences = { enabled: boolean; ai_context: string; ai_base_url: string; ai_model: string; has_api_key: boolean }
+
 export function AssistantSettings({ userId }: { userId: string }) {
-    const [aiEnabled, setAiEnabled] = useState(false)
-    const [aiLoading, setAiLoading] = useState(true)
-    const [aiToggling, setAiToggling] = useState(false)
-    const [showAiContext, setShowAiContext] = useState(false)
-    const [aiContext, setAiContext] = useState("")
-    const [aiContextSaving, setAiContextSaving] = useState(false)
-    const [aiContextSaved, setAiContextSaved] = useState(false)
-    const [groqApiKey, setGroqApiKey] = useState("")
-    const [hasApiKey, setHasApiKey] = useState(false)
-    const [showApiKey, setShowApiKey] = useState(false)
-    const [aiBaseUrl, setAiBaseUrl] = useState("")
-    const [aiModel, setAiModel] = useState("")
+  const [prefs, setPrefs] = useState<Preferences | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [key, setKey] = useState("")
+  const [saving, setSaving] = useState(false)
 
-    useEffect(() => {
-        if (!userId) return
-        fetch(`/api/groq/auto-reply?userId=${userId}`)
-            .then(res => res.json())
-            .then(data => {
-                setAiEnabled(data.enabled ?? false)
-                setAiContext(data.ai_context ?? "")
-                setHasApiKey(data.has_api_key ?? false)
-                setAiBaseUrl(data.ai_base_url ?? "")
-                setAiModel(data.ai_model ?? "")
-            })
-            .catch(() => {})
-            .finally(() => setAiLoading(false))
-    }, [userId])
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoadFailed(false)
+    fetch("/api/groq/auto-reply?" + new URLSearchParams({ userId }), { signal: controller.signal })
+      .then(async res => {
+        if (!res.ok) throw new Error()
+        const data = await res.json()
+        if (!controller.signal.aborted) setPrefs({ enabled: !!data.enabled, ai_context: data.ai_context ?? "", ai_model: data.ai_model ?? "", ai_base_url: data.ai_base_url ?? "", has_api_key: !!data.has_api_key })
+      }).catch(() => { if (!controller.signal.aborted) setLoadFailed(true) })
+    return () => controller.abort()
+  }, [userId, attempt])
 
-    const handleSaveAiContext = async () => {
-        if (aiContextSaving) return
-        setAiContextSaving(true)
-        try {
-            await fetch("/api/groq/auto-reply", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    userId,
-                    enabled: aiEnabled,
-                    ai_context: aiContext,
-                    ai_base_url: aiBaseUrl,
-                    ai_model: aiModel,
-                    ...(groqApiKey !== "" ? { groq_api_key: groqApiKey } : {}),
-                }),
-            })
-            if (groqApiKey) { setHasApiKey(true); setGroqApiKey(""); setShowApiKey(false) }
-            setAiContextSaved(true)
-            setTimeout(() => setAiContextSaved(false), 2000)
-        } catch {}
-        setAiContextSaving(false)
-    }
+  async function save(toggleOnly: boolean) {
+    if (!prefs || saving) return
+    setSaving(true)
+    try {
+      const changes = toggleOnly ? { enabled: !prefs.enabled } : {
+        ai_context: prefs.ai_context, ai_base_url: prefs.ai_base_url, ai_model: prefs.ai_model,
+        ...(key.trim() ? { groq_api_key: key.trim() } : {}),
+      }
+      const res = await fetch("/api/groq/auto-reply", { method: "PUT", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ userId, ...changes }) })
+      if (!res.ok) throw new Error((await res.json()).error)
+      if (toggleOnly) setPrefs({ ...prefs, enabled: !prefs.enabled })
+      else {
+        setPrefs({ ...prefs, has_api_key: prefs.has_api_key || !!key.trim() })
+        setKey("")
+        toast.success("Assistant settings saved")
+      }
+    } catch (error) { toast.error(error instanceof Error && error.message || "Could not save assistant settings") }
+    finally { setSaving(false) }
+  }
 
-    const handleToggleAI = async () => {
-        if (aiToggling) return
-        setAiToggling(true)
-        const newState = !aiEnabled
-        try {
-            const res = await fetch("/api/groq/auto-reply", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ userId, enabled: newState }),
-            })
-            if (res.ok) setAiEnabled(newState)
-        } catch {}
-        setAiToggling(false)
-    }
-
-
-return <details className="mt-6 border-t border-border pt-4"><summary className="cursor-pointer text-xs text-muted-foreground">AI assistant settings</summary><div className="mt-4 flex items-center gap-3"><button type="button" disabled={aiLoading || aiToggling} onClick={handleToggleAI} className="rounded-lg border border-border bg-card px-3 py-2 text-xs">{aiLoading ? "Loading…" : aiToggling ? "Saving…" : aiEnabled ? "AI enabled · Turn off" : "AI disabled · Turn on"}</button><button type="button" onClick={() => setShowAiContext(!showAiContext)} className="text-xs underline">Configure assistant</button></div>{showAiContext && (
-                    <div className="rounded-xl border border-border bg-card p-5 animate-in fade-in slide-in-from-top-2 duration-200 space-y-4">
-                        <div className="flex items-center gap-2">
-                            <Brain className="w-4 h-4" />
-                            <span className="text-sm font-semibold">AI assistant settings</span>
-                        </div>
-
-                        {/* API Key */}
-                        <div className="space-y-1.5">
-                            <div className="flex items-center justify-between">
-                                <label className="text-xs text-neutral-400 font-medium">API Key</label>
-                                {hasApiKey && !showApiKey && (
-                                    <span className="text-[10px] text-emerald-500 font-mono">● key saved</span>
-                                )}
-                            </div>
-                            {showApiKey || !hasApiKey ? (
-                                <div className="flex gap-2">
-                                    <input
-                                        type="password"
-                                        value={groqApiKey}
-                                        onChange={e => setGroqApiKey(e.target.value)}
-                                        placeholder={hasApiKey ? "Enter new key to replace…" : "sk_… or gsk_…"}
-                                        className="flex-1 bg-background border border-border rounded-lg px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring font-mono"
-                                    />
-                                    {hasApiKey && (
-                                        <button onClick={() => setShowApiKey(false)} className="px-3 py-2.5 rounded-xl border border-white/10 text-neutral-500 text-xs hover:text-white transition-colors">Cancel</button>
-                                    )}
-                                </div>
-                            ) : (
-                                <button
-                                    onClick={() => setShowApiKey(true)}
-                                    className="w-full text-left px-4 py-2.5 rounded-xl border border-white/10 text-neutral-500 text-sm hover:border-white/20 hover:text-white transition-colors"
-                                >
-                                    •••••••••••••••••••• <span className="text-xs ml-2 text-neutral-600">click to replace</span>
-                                </button>
-                            )}
-                        </div>
-
-                        {/* API Base URL */}
-                        <div className="space-y-1.5">
-                            <label className="text-xs text-neutral-400 font-medium">API Base URL <span className="text-neutral-600 font-normal">(optional)</span></label>
-                            <input
-                                type="text"
-                                value={aiBaseUrl}
-                                onChange={e => setAiBaseUrl(e.target.value)}
-                                placeholder="https://api.groq.com/v1  (default) or your own endpoint"
-                                className="w-full bg-background border border-border rounded-lg px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring font-mono"
-                            />
-                            <p className="text-[11px] text-neutral-600">Any OpenAI-compatible endpoint works — Groq, OpenAI, Together, your own proxy.</p>
-                        </div>
-
-                        {/* Model */}
-                        <div className="space-y-1.5">
-                            <label className="text-xs text-neutral-400 font-medium">Model <span className="text-neutral-600 font-normal">(optional)</span></label>
-                            <input
-                                type="text"
-                                value={aiModel}
-                                onChange={e => setAiModel(e.target.value)}
-                                placeholder="llama-3.1-8b-instant  (Groq default)"
-                                className="w-full bg-background border border-border rounded-lg px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring font-mono"
-                            />
-                        </div>
-
-                        {/* AI Personality Context */}
-                        <div className="space-y-1.5">
-                            <label className="text-xs text-neutral-400 font-medium">AI Personality Context</label>
-                            <p className="text-[11px] text-neutral-600">Tell AI about your account — niche, products, tone, what to say/avoid.</p>
-                            <textarea
-                                value={aiContext}
-                                onChange={e => setAiContext(e.target.value)}
-                                placeholder={`e.g. This is a fitness coaching account. I sell online training programs (₹2999/mo). My tone is motivating but chill. If someone asks about pricing, tell them to DM for a free consultation. Never promise specific results.`}
-                                rows={4}
-                                className="w-full bg-background border border-border rounded-lg px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring"
-                            />
-                        </div>
-
-                        <button
-                            onClick={handleSaveAiContext}
-                            disabled={aiContextSaving}
-                            className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium disabled:opacity-50"
-                        >
-                            {aiContextSaving ? 'Saving...' : aiContextSaved ? 'Saved ✓' : 'Save'}
-                        </button>
-                    </div>
-                )}</details>
+  const input = "mt-2 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+  return <section className="border-b border-border py-6">
+    <div className="flex items-center justify-between gap-4">
+      <div><h2 className="font-semibold">AI replies</h2><p className="mt-1 text-sm text-muted-foreground">Reply to direct messages that don’t match an automation.</p></div>
+      {prefs && <Switch aria-label="Enable AI replies" checked={prefs.enabled} disabled={saving} onCheckedChange={() => save(true)} />}
+    </div>
+    {loadFailed ? <p role="alert" className="mt-3 text-sm">Assistant settings couldn’t load. <button className="underline" onClick={() => setAttempt(n => n + 1)}>Try again</button></p>
+      : !prefs ? <p role="status" className="mt-3 text-sm text-muted-foreground">Loading assistant settings…</p>
+      : <details className="mt-3">
+        <summary className="w-fit cursor-pointer py-2 text-sm font-medium">Configure AI replies</summary>
+        <fieldset disabled={saving} className="mt-3 space-y-4">
+          <label className="block text-sm font-medium">Reply instructions<textarea value={prefs.ai_context} onChange={e => setPrefs({...prefs, ai_context:e.target.value})} rows={3} placeholder="Describe your tone and what the assistant should say." className={input} /></label>
+          <details><summary className="w-fit cursor-pointer text-sm text-muted-foreground">AI provider settings</summary>
+            <div className="mt-4 grid gap-4">
+              <label className="text-sm">API key<input type="password" autoComplete="off" className={input} value={key} onChange={e => setKey(e.target.value)} placeholder={prefs.has_api_key ? "Enter a new key to replace the saved key" : "Enter your provider key"} /></label>
+              <label className="text-sm">Provider URL<input className={input} value={prefs.ai_base_url} onChange={e => setPrefs({...prefs, ai_base_url:e.target.value})} placeholder="Use the default provider" /></label>
+              <label className="text-sm">Model<input className={input} value={prefs.ai_model} onChange={e => setPrefs({...prefs, ai_model:e.target.value})} placeholder="Use the default model" /></label>
+            </div>
+          </details>
+          <button type="button" onClick={() => save(false)} className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">{saving ? "Saving…" : "Save assistant settings"}</button>
+        </fieldset>
+      </details>}
+  </section>
 }
