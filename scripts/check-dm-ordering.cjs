@@ -8,13 +8,13 @@ async function test(matched, profileFails = false, story = false) {
   const sent = []
   let finished = false
   const saved = []
-  const user = { id: 'user', business_account_id: 'business', access_token: 'fake', username: 'owner' }
+  const user = { id: '22', business_account_id: '11', access_token: 'fake', username: 'owner', connection_id: 'session', token_expires_at: new Date(Date.now()+60000).toISOString() }
   const db = { from(table) {
     let inserted
     const query = {
-      select() { return this }, eq() { return this }, or() { return this }, order() { return this },
+      select() { return this }, eq() { return this }, not() { return this }, order() { return this },
       update() { return this }, insert(row) { inserted = row; return this },
-      single() { return this },
+      single() { return this }, maybeSingle() { return this },
       then(resolve, reject) {
         let data = null
         if (table === 'users') data = user
@@ -32,7 +32,9 @@ async function test(matched, profileFails = false, story = false) {
   const mocks = {
     'next/server': { NextResponse: { json: data => data } },
     '@/lib/supabase-server': { getSupabaseServerClient: async () => db },
-    '@/lib/supabase-migrate': { ensureSchema: async () => {} },
+    './instagram-credentials': { decryptInstagramToken: () => 'fake' },
+    './supabase-server': { getSupabaseServerClient: () => db },
+    './supabase-admin': {},
     '@/lib/instagram-api': {
       fetchProfile: async () => { await profileGate; if (profileFails) throw Error('profile unavailable'); return { username: 'sender' } },
       sendTextDM: async (token, recipient, message) => { sent.push(message); return { ok: true } },
@@ -46,9 +48,9 @@ async function test(matched, profileFails = false, story = false) {
   const webhook = loadTypeScript(mocks)('app/api/instagram/webhook/route.ts')
   const message = { mid: 'incoming', text: matched ? 'price' : 'unmatched' }
   if (story) message.reply_to = { story: { id: 'story-media' } }
-  const raw = JSON.stringify({ entry: [{ id: 'business', messaging: [{ sender: { id: 'sender' }, recipient: { id: 'business' }, message }] }] })
+  const raw = JSON.stringify({ object: 'instagram', entry: [{ id: '11', messaging: [{ sender: { id: '33' }, recipient: { id: '11' }, message }] }] })
   const signature = 'sha256=' + crypto.createHmac('sha256', 'test-secret').update(raw).digest('hex')
-  const response = webhook.POST({ text: async () => raw, headers: { get: () => signature } }).then(value => { finished = true; return value })
+  const response = webhook.POST({ arrayBuffer: async () => Buffer.from(raw), headers: { get: () => signature } }).then(value => { finished = true; return value })
   await new Promise(resolve => setImmediate(resolve))
   const expected = matched ? [story ? 'story reply' : '499'] : []
   assert.deepEqual(sent, expected, 'automation replies must not wait for profile lookup')

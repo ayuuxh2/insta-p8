@@ -6,7 +6,8 @@
     "build": "next build",
     "dev": "next dev",
     "lint": "eslint .",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --test scripts/check-comment-recovery.cjs scripts/check-dm-ordering.cjs scripts/check-p0-security.cjs scripts/check-reply-api.cjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

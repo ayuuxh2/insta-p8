@@ -3,6 +3,10 @@ const crypto = require('node:crypto')
 const loadTypeScript = require('./load-typescript.cjs')
 
 const owner = { id: '17841467908142441', business_account_id: '22', username: 'owner', access_token: 'test-token' }
+owner.connection_id = crypto.randomUUID()
+owner.token_expires_at = new Date(Date.now() + 60000).toISOString()
+owner.sending_paused = false
+const other = { ...owner, id: '999', business_account_id: '33', connection_id: crypto.randomUUID() }
 const now = Date.now()
 const iso = (minutes) => new Date(now - minutes * 60_000).toISOString()
 const baseRule = {
@@ -22,7 +26,7 @@ const fixtures = [
 function mockDatabase() {
   const events = new Map()
   const rules = [{ ...baseRule, user_id: owner.id }]
-  const db = { from(table) {
+  const db = { rpc() { return { single: async () => ({ data: { status: 'allowed', credential: owner.access_token } }) } }, from(table) {
     const filters = []
     let operation = 'select'
     let record
@@ -31,13 +35,14 @@ function mockDatabase() {
       select() { return this }, order() { return this }, limit() { return this }, or() { return this },
       eq(key, value) { filters.push((row) => row[key] === value); return this },
       in(key, values) { filters.push((row) => values.includes(row[key])); return this },
+      gt(key, value) { filters.push((row) => row[key] > value); return this },
       not(key) { filters.push((row) => row[key] != null); return this },
       insert(row) { operation = 'insert'; record = row; return this },
       update(row) { operation = 'update'; record = row; return this },
       delete() { operation = 'delete'; return this },
-      single() { single = true; return this },
+      single() { single = true; return this }, maybeSingle() { return this.single() },
       then(resolve) {
-        const rows = (table === 'users' ? [owner] : table === 'automations' ? rules : [...events.values()])
+        const rows = (table === 'users' ? [owner, other] : table === 'automations' ? rules : [...events.values()])
           .filter((row) => filters.every((matches) => matches(row)))
         if (operation === 'insert') {
           if (events.has(record.id)) return resolve({ error: { code: '23505' } })
@@ -57,20 +62,26 @@ const nextResponse = { json: (data, options) => ({ data, status: options?.status
 const request = (method, token, body, params = '', authorization = '') => ({
   method, nextUrl: new URL(`https://app.example/test?${params}`),
   cookies: { get: () => token && { value: token } },
-  headers: { get: (name) => name === 'authorization' ? authorization : 'application/json' },
+  headers: { get: (name) => name === 'authorization' ? authorization : name === 'content-type' ? 'application/json' : null },
   json: async () => body,
 })
 
 async function run() {
   process.env.INSTAGRAM_APP_SECRET = 'instagram-test-secret'
+  process.env.INSTAGRAM_TOKEN_ENCRYPTION_KEY = 'aa'.repeat(32)
   process.env.CRON_SECRET = 'cron-test-secret'
   const { db, events } = mockDatabase()
   const load = loadTypeScript({
     'next/server': { NextResponse: nextResponse },
-    '@/lib/supabase-server': { getSupabaseServerClient: async () => db },
+    '@/lib/supabase-server': { getSupabaseServerClient: () => db },
+    './supabase-server': { getSupabaseServerClient: () => db },
+    './supabase-admin': { getSupabaseAdmin: () => db },
+    'server-only': {},
     '@/lib/supabase-admin': { getSupabaseAdmin: () => db },
     '@/lib/supabase-migrate': { ensureSchema: async () => {} },
   })
+  owner.access_token = load('lib/instagram-credentials.ts').encryptInstagramToken('test-token', owner.id, owner.connection_id)
+  other.sending_paused = true
   const { automationPostIds, parseAutomationPosts } = load('lib/automation-posts.ts')
   const { matchCommentAutomation, matchStoryAutomation } = load('lib/automation-matching.ts')
   const { setInstagramSession, getInstagramSession } = load('lib/instagram-session.ts')
@@ -99,17 +110,17 @@ async function run() {
 
   let token
   setInstagramSession({ cookies: { set(name, value, options) {
-    assert.equal(name, 'insta_session')
+    assert.equal(name, 'insta_session_v2')
     assert.equal(options.httpOnly, true)
     token = value
-  } } }, owner.id, 120)
-  assert.equal(getInstagramSession(request('GET', token)), owner.id)
-  assert.equal(getInstagramSession(request('GET', '{"userId":"17841467908142441"}')), null)
-  assert.equal(getInstagramSession(request('GET', `x${token}`)), null)
+  } } }, owner.id, owner.connection_id)
+  assert.equal(await getInstagramSession(request('GET', token)), owner.id)
+  assert.equal(await getInstagramSession(request('GET', '{"userId":"17841467908142441"}')), null)
+  assert.equal(await getInstagramSession(request('GET', `x${token}`)), null)
   const params = 'ruleId=rule&postId=11'
   assert.equal((await past.GET(request('GET', null, null, params))).status, 401)
   let otherToken
-  setInstagramSession({ cookies: { set: (name, value) => { otherToken = value } } }, '999', 120)
+  setInstagramSession({ cookies: { set: (name, value) => { otherToken = value } } }, other.id, other.connection_id)
   assert.equal((await past.GET(request('GET', otherToken, null, params))).status, 404)
   assert.equal((await past.GET(request('GET', token, null, 'ruleId=rule&postId=99'))).status, 404)
   assert.equal((await cron.POST(request('POST'))).status, 401)
@@ -120,6 +131,7 @@ async function run() {
   global.fetch = async (input, options) => {
     const url = new URL(input)
     assert.equal(url.host, 'graph.instagram.com')
+    if (url.searchParams.get('fields') === 'owner') return Response.json({ owner: { id: owner.business_account_id } })
     if (url.pathname.endsWith('/comments')) {
       assert.equal(options.headers.Authorization, 'Bearer test-token')
       return Response.json(url.searchParams.has('after') ? { data: fixtures.slice(1) } : {
@@ -141,6 +153,7 @@ async function run() {
   await Promise.all([manual(), manual()])
   assert.equal(sends.filter((send) => send.recipient?.comment_id === '102').length, 1)
 
+  other.sending_paused = true
   const sweep = () => cron.POST(request('POST', null, undefined, '', 'Bearer cron-test-secret'))
   assert.equal((await sweep()).data.privateReplies, 1)
   assert.equal((await sweep()).data.attempted, 0)
@@ -148,12 +161,12 @@ async function run() {
   assert.equal(sends.filter((send) => typeof send.message === 'string').length, 1)
   assert.equal(events.size, 3)
 
-  const raw = JSON.stringify({ entry: [{ id: owner.business_account_id, messaging: [{ read: true }], changes: [
+  const raw = JSON.stringify({ object: 'instagram', entry: [{ id: owner.business_account_id, messaging: [{ read: true }], changes: [
     { field: 'comments', value: { ...fixtures[0], media: { id: '11' } } },
     { field: 'comments', value: { ...fixtures[0], id: '108', media: { id: '12' } } },
   ] }] })
   const signature = 'sha256=' + crypto.createHmac('sha256', process.env.INSTAGRAM_APP_SECRET).update(raw).digest('hex')
-  await webhook.POST({ text: async () => raw, headers: { get: () => signature } })
+  await webhook.POST({ arrayBuffer: async () => Buffer.from(raw), headers: { get: () => signature } })
   assert.equal(sends.filter((send) => send.recipient?.comment_id === '101').length, 1, 'a later webhook must share the sweep claim')
   assert.equal(sends.filter((send) => send.recipient?.comment_id === '108').length, 1, 'mixed webhook still delivers the selected second post')
 
@@ -161,7 +174,8 @@ async function run() {
   rateLimited = true
   assert.equal((await testReply('201')).private, 'rate_limited')
   rateLimited = false
-  assert.equal((await testReply('201')).private, 'sent')
+  assert.equal((await testReply('201')).private, 'rate_limited')
+  assert.equal(sends.filter((send) => send.recipient?.comment_id === '201').length, 2)
   networkError = true
   assert.equal((await testReply('202')).private, 'uncertain')
   networkError = false

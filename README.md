@@ -284,27 +284,11 @@ You can also use Bun or pnpm if that is your preferred package manager.
 
 #### 3a. Apply the database schema
 
-Run **`schema.sql`** in the Supabase SQL editor (**Database → SQL editor → New query**):
-
-```txt
-1. Open the Supabase dashboard for your project
-2. Click "SQL editor" in the left sidebar
-3. Click "New query"
-4. Paste the entire contents of schema.sql (project root)
-5. Click "Run" (or Ctrl+Enter)
-```
-
-`schema.sql` is the canonical source of truth for the database. It is idempotent (every `CREATE` uses `IF NOT EXISTS`) and safe to re-run. The same file is also bundled into the Vercel serverless bundle and the runtime migration runner (`lib/supabase-migrate.ts`) runs the equivalent `CREATE TABLE / INDEX / EXTENSION` statements on every cold start, so new environments self-heal.
-
-**One-time manual steps that the auto-migrator does NOT run** (applied automatically by `schema.sql` when you paste it into the SQL editor — they need the `anon` role, which the migration runner does not switch into):
-
-- `CREATE POLICY` (per-user RLS policies)
-- `ALTER TABLE ... ENABLE ROW LEVEL SECURITY`
-- `CREATE OR REPLACE FUNCTION` (RPCs like `bump_unlock_attempt`)
+For a new project, run [schema.sql](schema.sql) followed by [09-p0-security.sql](scripts/09-p0-security.sql) in the Supabase SQL editor. For an existing deployment, follow the [P0 migration and release gate](P0_RELEASE.md).
 
 #### 3b. Schedule the hourly cleanup (recommended)
 
-The follower-gate cap records unlock attempts in `public.unlock_attempts`. Stale entries (older than 24h) get cleaned up by either the read path or the `bump_unlock_attempt` RPC's `ON CONFLICT` clause, but a small footprint will still accumulate. Set up an hourly cleanup:
+The follower-gate cap records unlock attempts in `public.unlock_attempts`. Schedule an hourly cleanup for rows older than 24 hours.
 
 1. Open **Database → Extensions** in the Supabase dashboard
 2. Enable `pg_cron`
@@ -323,16 +307,7 @@ DELETE FROM public.unlock_attempts WHERE updated_at < NOW() - INTERVAL '24 hours
 
 #### 3c. Verify the install
 
-```sql
--- Should return 12 tables
-SELECT count(*) FROM information_schema.tables
-WHERE table_schema = 'public' AND table_type = 'BASE TABLE';
-
--- Should return the function
-SELECT proname FROM pg_proc WHERE proname = 'bump_unlock_attempt';
-```
-
-If either query returns 0, re-run `schema.sql` from the SQL editor.
+Run [check-p0-database.sql](scripts/check-p0-database.sql) in the isolated staging database to verify RLS, account isolation, and deletion.
 
 ### 4. Create a Meta / Instagram app
 
@@ -355,9 +330,9 @@ NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
 SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 
-NEXT_PUBLIC_INSTAGRAM_APP_ID=your_instagram_app_id
 INSTAGRAM_APP_ID=your_instagram_app_id
 INSTAGRAM_APP_SECRET=your_instagram_app_secret
+INSTAGRAM_TOKEN_ENCRYPTION_KEY=your_64_hex_digit_key
 NEXT_PUBLIC_INSTAGRAM_REDIRECT_URI=http://localhost:3000/api/instagram/callback
 INSTAGRAM_WEBHOOK_VERIFY_TOKEN=choose_a_strong_verify_token
 
@@ -386,9 +361,9 @@ http://localhost:3000
 | `NEXT_PUBLIC_SUPABASE_URL` | ✅ | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | ✅ | Supabase anon/public key |
 | `SUPABASE_SERVICE_ROLE_KEY` | ✅ | Supabase service role key for API routes |
-| `NEXT_PUBLIC_INSTAGRAM_APP_ID` | ✅ | Public Instagram app/client ID |
 | `INSTAGRAM_APP_ID` | ✅ | Server-side Instagram app ID |
 | `INSTAGRAM_APP_SECRET` | ✅ | Instagram app secret for token exchange |
+| `INSTAGRAM_TOKEN_ENCRYPTION_KEY` | ✅ | Server-only 32-byte encryption key, encoded as 64 hex characters |
 | `NEXT_PUBLIC_INSTAGRAM_REDIRECT_URI` | ✅ | OAuth redirect URI |
 | `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` | ✅ | Webhook verification token |
 | `GATEWAY_SECRET` | Optional | Secret used for AI gateway/proxy calls |
