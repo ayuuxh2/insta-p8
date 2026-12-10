@@ -1,25 +1,20 @@
 "use client"
 
-import { useEffect } from "react"
-import { useSearchParams, useRouter } from "next/navigation"
+import { useEffect, useState } from "react"
+import { useRouter } from "next/navigation"
 import { LandingPage } from "@/components/layout/landing-page"
-import { Loader2 } from "lucide-react"
+import { useInstagramSession } from "@/hooks/use-instagram-session"
 
 export default function Home() {
   const router = useRouter()
-  const searchParams = useSearchParams()
+  const { userId } = useInstagramSession()
+  const [loginFailed, setLoginFailed] = useState(false)
 
   useEffect(() => {
-    // Check if we have an active session or a callback code
-    const code = searchParams.get("code")
-    const savedId = localStorage.getItem("ig_user_id")
+    const failed = new URLSearchParams(window.location.search).get("instagram") === "retry"
+    setLoginFailed(failed)
+    if (!failed && userId) router.replace("/dashboard")
+  }, [router, userId])
 
-    if (code || savedId) {
-      // If code exists, Redirect to dashboard to handle the handshake (via the new hook)
-      // If local session exists, also redirect
-      router.replace("/dashboard?code=" + (code || ""))
-    }
-  }, [searchParams, router])
-
-  return <LandingPage />
+  return <LandingPage loginFailed={loginFailed} />
 }

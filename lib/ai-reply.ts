@@ -1,13 +1,12 @@
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 const OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
-function resolveEndpoint(userBaseUrl?: string | null): string {
-  if (userBaseUrl) {
-    // user stored a base URL like "https://api.quickaitool.com/v1" — append the completions path
-    const base = userBaseUrl.replace(/\/+$/, "")
-    return base.endsWith("/chat/completions") ? base : `${base}/chat/completions`
-  }
-  return process.env.AI_BASE_URL || (process.env.GROQ_API_KEY ? GROQ_URL : OPENAI_URL)
+export function resolveEndpoint(userBaseUrl?: string | null) {
+  const configured = process.env.AI_BASE_URL || (process.env.GROQ_API_KEY ? GROQ_URL : OPENAI_URL)
+  if (!userBaseUrl?.trim()) return configured
+  const base = userBaseUrl.trim().replace(/\/+$/, "")
+  const requested = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`
+  return [configured, GROQ_URL, OPENAI_URL].includes(requested) ? requested : null
 }
 
 export async function generateAIReply(
@@ -18,13 +17,14 @@ export async function generateAIReply(
   userBaseUrl?: string | null,
   userModel?: string | null,
 ): Promise<string | null> {
-  const apiKey = userApiKey || process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY
+  const endpoint = resolveEndpoint(userBaseUrl)
+  if (!endpoint) return null
+  const apiKey = userApiKey || (endpoint === resolveEndpoint() ? process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY : null)
   if (!apiKey) {
     console.warn("[ai-reply] No API key configured (GROQ_API_KEY or OPENAI_API_KEY)")
     return null
   }
 
-  const endpoint = resolveEndpoint(userBaseUrl)
   const model = userModel || process.env.AI_MODEL || (process.env.GROQ_API_KEY ? "llama-3.1-8b-instant" : "gpt-4o-mini")
 
   const systemPrompt = aiContext?.trim()
@@ -34,6 +34,7 @@ export async function generateAIReply(
   try {
     const res = await fetch(endpoint, {
       method: "POST",
+      redirect: "error",
       signal: AbortSignal.timeout(15000),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
@@ -48,14 +49,13 @@ export async function generateAIReply(
       }),
     })
     if (!res.ok) {
-      const errText = await res.text()
-      console.error("[ai-reply] API error", res.status, errText.slice(0, 200))
+      console.error("[ai-reply] API error", res.status)
       return null
     }
     const data = await res.json()
     return data.choices?.[0]?.message?.content?.trim() || null
-  } catch (e) {
-    console.error("[ai-reply] fetch error", e)
+  } catch {
+    console.error("[ai-reply] Provider request failed")
     return null
   }
 }

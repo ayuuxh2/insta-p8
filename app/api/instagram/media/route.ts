@@ -1,54 +1,49 @@
 import { type NextRequest, NextResponse } from "next/server"
+import { getInstagramAccount } from "@/lib/instagram-session"
+import { decryptInstagramToken } from "@/lib/instagram-credentials"
 import { getSupabaseServerClient } from "@/lib/supabase-server"
 
 export async function GET(request: NextRequest) {
   try {
-    const userId = request.nextUrl.searchParams.get("userId")
-
-    if (!userId) return NextResponse.json({ error: "Missing userId" }, { status: 400 })
-
-    const supabase = await getSupabaseServerClient()
-
-    const { data: user, error: userError } = await supabase
-      .from("users")
-      .select("access_token")
-      .eq("id", userId)
-      .single()
-
-    if (userError || !user?.access_token) {
-      return NextResponse.json({ error: "Instagram not connected" }, { status: 401 })
+    const account = await getInstagramAccount(request)
+    if (!account || request.nextUrl.searchParams.get("userId") !== account.userId) {
+      return NextResponse.json({ error: "Reconnect Instagram" }, { status: 401 })
     }
 
-    const url = new URL("https://graph.instagram.com/me/media")
+    const db = getSupabaseServerClient()
+    const { data, error } = await db.from("users").select("access_token,token_expires_at")
+      .eq("id", account.userId).eq("connection_id", account.connectionId).maybeSingle()
+    if (error) throw error
+    const token = data && Date.parse(data.token_expires_at) > Date.now()
+      ? decryptInstagramToken(data.access_token, account.userId, account.connectionId) : null
+    if (!token) return NextResponse.json({ error: "Reconnect Instagram to load media" }, { status: 401 })
+
+    const url = new URL("https://graph.instagram.com/v24.0/me/media")
     url.searchParams.set("fields", "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp")
     url.searchParams.set("limit", "24")
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${user.access_token}` },
+    const response = await fetch(url, {
+      headers: { Authorization: "Bearer " + token },
       cache: "no-store",
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     })
-    const data = await res.json().catch(() => null)
-
-    if (!res.ok || data?.error || !Array.isArray(data?.data)) {
-      console.error("[Instagram media] Graph API error", { status: res.status, code: data?.error?.code })
-      if (data?.error?.code === 190) {
-        return NextResponse.json({ error: "Session expired. Please reconnect Instagram." }, { status: 401 })
-      }
-      return NextResponse.json({ error: data?.error?.message || "Unable to fetch Instagram media" }, { status: 502 })
+    const result = await response.json().catch(() => null)
+    if (result?.error?.code === 190) {
+      await db.from("users").update({ token_expires_at: new Date().toISOString() })
+        .eq("id", account.userId).eq("connection_id", account.connectionId)
+      return NextResponse.json({ error: "Reconnect Instagram to load media" }, { status: 401 })
+    }
+    if (!response.ok || result?.error || !Array.isArray(result?.data)) {
+      return NextResponse.json({ error: "Unable to fetch Instagram media" }, { status: 502 })
     }
 
-    // Keep posts without thumbnails selectable.
-    const normalized = data.data.map((media: any) => ({
-      ...media,
-      image_url: media.thumbnail_url || media.media_url || null,
-    }))
-
-    return NextResponse.json({ data: normalized })
+    return NextResponse.json({ data: result.data.map((media: { media_url?: string; thumbnail_url?: string }) => ({
+      ...media, image_url: media.thumbnail_url || media.media_url || null,
+    })) })
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
       return NextResponse.json({ error: "Instagram media request timed out" }, { status: 504 })
     }
-    console.error("[v0] Server Error:", error)
-    return NextResponse.json({ error: "Server Error" }, { status: 500 })
+    return NextResponse.json({ error: "Unable to fetch Instagram media" }, { status: 502 })
   }
 }

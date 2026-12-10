@@ -11,7 +11,7 @@ export default function DashboardLayout({
 }: {
     children: React.ReactNode
 }) {
-    const { username, profilePic, logout, isLoading } = useInstagramSession()
+    const { userId, username, profilePic, logout, isLoading, needsReconnect } = useInstagramSession()
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
 
     useEffect(() => {
@@ -32,6 +32,11 @@ export default function DashboardLayout({
                 <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
             </div>
         )
+    }
+    if (!userId) {
+        return <main className="flex min-h-screen items-center justify-center">
+            <a className="underline" href="/api/instagram/login">Connect Instagram</a>
+        </main>
     }
 
     return (
@@ -57,6 +62,9 @@ export default function DashboardLayout({
                 </header>
 
                 <main className="dashboard-canvas flex-1 relative overflow-auto">
+                    {needsReconnect && <p role="status" className="border-b border-border px-5 py-3 text-sm">
+                        Instagram access expired. <a className="underline" href="/api/instagram/login">Reconnect Instagram</a>
+                    </p>}
                     {children}
                 </main>
             </div>

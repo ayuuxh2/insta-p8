@@ -32,6 +32,11 @@ export default function PrivacyPage() {
           our database (Supabase). You can disconnect your account at any time,
           which will remove the stored tokens.
         </p>
+        <p>
+          To delete your Insta-P8 account data, open Apps and Websites in Instagram,
+          remove Insta-P8, then request deletion from the removed apps list.
+          Instagram provides a confirmation link when the request is processed.
+        </p>
 
         <h2 className="text-xl font-semibold mt-6">Contact</h2>
         <p>

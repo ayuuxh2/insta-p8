@@ -1,9 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server"
+import { getInstagramSession } from "@/lib/instagram-session"
+import { resolveEndpoint } from "@/lib/ai-reply"
 import { getSupabaseServerClient } from "@/lib/supabase-server"
 
 export async function GET(request: NextRequest) {
-  const userId = request.nextUrl.searchParams.get("userId")
-  if (!userId) return NextResponse.json({ error: "userId required" }, { status: 400 })
+  const userId = await getInstagramSession(request)
+  if (!userId || request.nextUrl.searchParams.get("userId") !== userId) {
+      return NextResponse.json({ error: "Connect Instagram" }, { status: 401 })
+  }
 
   const supabase = await getSupabaseServerClient()
   const { data, error } = await supabase
@@ -23,9 +27,15 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
-  const body = await request.json()
+  const owner = await getInstagramSession(request)
+  const body = await request.json().catch(() => null)
+  if (!body || !owner || body.userId !== owner) {
+    return NextResponse.json({ error: "Connect Instagram" }, { status: 401 })
+  }
   const { userId, enabled, ai_context, groq_api_key, ai_base_url, ai_model } = body
-  if (!userId) return NextResponse.json({ error: "userId required" }, { status: 400 })
+  if (typeof ai_base_url === "string" && ai_base_url.trim() && !resolveEndpoint(ai_base_url)) {
+    return NextResponse.json({ error: "Choose a configured AI provider" }, { status: 400 })
+  }
 
   const supabase = await getSupabaseServerClient()
   const update: Record<string, unknown> = {}
@@ -36,6 +46,6 @@ export async function PUT(request: NextRequest) {
   if (typeof ai_model === "string") update.ai_model = ai_model || null
 
   const { error } = await supabase.from("users").update(update).eq("id", userId)
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) return NextResponse.json({ error: "Could not save AI settings" }, { status: 500 })
   return NextResponse.json({ ok: true })
 }

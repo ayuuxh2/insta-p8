@@ -5,7 +5,7 @@ import { getInstagramSession } from "@/lib/instagram-session"
 type Knowledge = Record<string, string>
 
 export async function GET(request: NextRequest) {
-    const sessionUserId = getInstagramSession(request)
+    const sessionUserId = await getInstagramSession(request)
     const requestedUserId = request.nextUrl.searchParams.get("userId")
     if (!sessionUserId || !requestedUserId || sessionUserId !== requestedUserId) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
-    const sessionUserId = getInstagramSession(request)
+    const sessionUserId = await getInstagramSession(request)
     const body = await request.json()
     const { userId, knowledge } = body as { userId?: string; knowledge?: Knowledge }
     if (!sessionUserId || !userId || sessionUserId !== userId || !knowledge || typeof knowledge !== "object" || Array.isArray(knowledge)) {

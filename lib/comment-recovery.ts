@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { automationPostIds } from "./automation-posts"
 import { matchCommentAutomation } from "./automation-matching"
-import { isOwnComment, type CommentOwner, type InstagramComment } from "./comment-automation"
+import { commentOwnerToken, isOwnComment, type CommentOwner, type InstagramComment } from "./comment-automation"
 import type { Automation } from "./types"
 
 const GRAPH = "https://graph.instagram.com/v24.0"
@@ -17,7 +17,7 @@ async function graphPage<T>(token: string, path: string, fields: string, limit: 
   url.searchParams.set("limit", String(limit))
   if (after) url.searchParams.set("after", after)
   const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: AbortSignal.timeout(5000),
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
   })
   const body = await response.json().catch(() => null)
   if (!response.ok || body?.error || !Array.isArray(body?.data)) {
@@ -38,10 +38,12 @@ export async function getCommentAutomations(db: SupabaseClient, ownerId: string)
 }
 
 export async function getRecoveryPosts(owner: CommentOwner, rules: Automation[]) {
+  const token = commentOwnerToken(owner)
+  if (!token) return []
   const keywordRules = rules.filter((rule) => rule.trigger_type === "keyword")
   const ids = new Set(keywordRules.flatMap((rule) => automationPostIds(rule.specific_media_id)))
   if (keywordRules.some((rule) => !automationPostIds(rule.specific_media_id).length)) {
-    const page = await graphPage<{ id: string }>(owner.access_token, "me/media", "id", 12)
+    const page = await graphPage<{ id: string }>(token, "me/media", "id", 12)
     for (const post of page.data) if (/^\d{1,32}$/.test(post.id)) ids.add(post.id)
   }
   return [...ids]
@@ -50,11 +52,21 @@ export async function getRecoveryPosts(owner: CommentOwner, rules: Automation[])
 export async function findRecoveryComments(
   owner: CommentOwner, rules: Automation[], postId: string, options: { historical?: boolean; deadline?: number } = {},
 ) {
+  const token = commentOwnerToken(owner)
+  if (!token || !/^\d{1,32}$/.test(postId) || !nowBefore(options.deadline)) return []
+  // A rule's media ID is browser input. Verify ownership independently of Graph read access.
+  const mediaResponse = await fetch(`${GRAPH}/${postId}?fields=owner`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  })
+  const media = await mediaResponse.json().catch(() => null)
+  if (!mediaResponse.ok || typeof media?.owner?.id !== "string" ||
+      ![owner.id, owner.business_account_id].includes(media.owner.id)) return []
   const now = Date.now()
   const comments = new Map<string, { comment: InstagramComment; rule: Automation }>()
   let cursor: string | null = null
   for (let index = 0; index < 4 && nowBefore(options.deadline); index++) {
-    const page: GraphPage<InstagramComment> = await graphPage(owner.access_token, `${encodeURIComponent(postId)}/comments`,
+    const page: GraphPage<InstagramComment> = await graphPage(token, `${encodeURIComponent(postId)}/comments`,
       "id,text,timestamp,username,from,hidden", PAGE_SIZE, cursor || undefined)
     for (const comment of page.data) {
       if (!/^\d{1,32}$/.test(comment.id) || !comment.text || comment.hidden || isOwnComment(owner, comment)) continue
@@ -76,9 +88,11 @@ function nowBefore(deadline?: number) {
 }
 
 export async function alreadyRepliedPublicly(owner: CommentOwner, commentId: string) {
+  const token = commentOwnerToken(owner)
+  if (!token) throw new Error("Reconnect Instagram")
   let cursor: string | null = null
   for (let index = 0; index < 4; index++) {
-    const page: GraphPage<InstagramComment> = await graphPage(owner.access_token, `${encodeURIComponent(commentId)}/replies`, "id,username,from", PAGE_SIZE, cursor || undefined)
+    const page: GraphPage<InstagramComment> = await graphPage(token, `${encodeURIComponent(commentId)}/replies`, "id,username,from", PAGE_SIZE, cursor || undefined)
     if (page.data.some((reply) => isOwnComment(owner, reply))) return true
     if (page.data.some((reply) => !reply.from?.id && !reply.from?.username && !reply.username)) {
       throw new Error("Instagram did not identify an existing public reply's author.")

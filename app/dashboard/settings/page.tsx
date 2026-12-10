@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { Save, Loader2, Check } from "lucide-react"
 import { useInstagramSession } from "@/hooks/use-instagram-session"
+import { toast } from "sonner"
 
 const fields = [
     ["business_name", "Business name", "What should customers call your business?"],
@@ -14,11 +15,33 @@ const fields = [
 ] as const
 
 export default function SettingsPage() {
-    const { userId, isLoading: sessionLoading } = useInstagramSession()
+    const { userId, sendingPaused, isLoading: sessionLoading } = useInstagramSession()
     const [knowledge, setKnowledge] = useState<Record<string, string>>({})
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
     const [saved, setSaved] = useState(false)
+    const [pausedOverride, setPausedOverride] = useState<boolean | null>(null)
+    const [updatingConnection, setUpdatingConnection] = useState(false)
+    const paused = pausedOverride ?? sendingPaused
+
+    async function updateConnection(disconnect: boolean) {
+        if (disconnect && !window.confirm("Disconnect Instagram and stop sending?")) return
+        setUpdatingConnection(true)
+        try {
+            const response = await fetch("/api/instagram/session", disconnect ? { method: "DELETE" } : {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ sendingPaused: !paused }),
+            })
+            if (!response.ok) throw new Error("Connection update failed")
+            if (disconnect) window.location.replace("/")
+            else setPausedOverride((await response.json()).sendingPaused)
+        } catch {
+            toast.error("Could not update the Instagram connection.")
+        } finally {
+            setUpdatingConnection(false)
+        }
+    }
 
     useEffect(() => {
         if (!userId) return
@@ -54,6 +77,17 @@ export default function SettingsPage() {
                 <h1 className="mt-1 text-3xl font-semibold tracking-[-0.03em] text-foreground">Preferences</h1>
                 <p className="mt-2 text-sm text-muted-foreground">Give your assistant accurate business information for better replies.</p>
             </div>
+            <section className="mt-7 space-y-4 rounded-xl border border-border bg-card p-6" aria-label="Instagram connection">
+                <p className="text-sm text-foreground" role="status">Instagram sending is {paused ? "paused" : "enabled"}</p>
+                <div className="flex flex-wrap gap-3">
+                    <button className="rounded-md border px-3 py-2 text-sm" disabled={updatingConnection} onClick={() => updateConnection(false)}>
+                        {paused ? "Resume sending" : "Pause sending"}
+                    </button>
+                    <button className="rounded-md border px-3 py-2 text-sm" disabled={updatingConnection} onClick={() => updateConnection(true)}>
+                        Disconnect Instagram
+                    </button>
+                </div>
+            </section>
             <div className="mt-7 space-y-5 rounded-xl border border-border bg-card p-6">
                 {fields.map(([key, label, placeholder]) => (
                     <label key={key} className="block space-y-2">

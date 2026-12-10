@@ -5,6 +5,7 @@ import { Send, Loader2, MoreVertical, Phone, Video, Zap, ChevronLeft } from "luc
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { Message } from "@/types/db"
+import { toast } from "sonner"
 
 interface ChatWindowProps {
     conversationId: string | null
@@ -19,6 +20,7 @@ export function ChatWindow({ conversationId, recipientId, recipientName, userId,
     const [loading, setLoading] = useState(false)
     const [inputText, setInputText] = useState("")
     const [sending, setSending] = useState(false)
+    const sendingRef = useRef(false)
     const [isAutomationOpen, setIsAutomationOpen] = useState(false)
     const [automations, setAutomations] = useState<any[]>([])
     const bottomRef = useRef<HTMLDivElement>(null)
@@ -58,8 +60,9 @@ export function ChatWindow({ conversationId, recipientId, recipientName, userId,
     }, [messages])
 
     const handleSendMessage = async (text: string = inputText) => {
-        if (!text.trim() || !recipientId || !userId) return
+        if (!text.trim() || !recipientId || !userId || sendingRef.current) return
 
+        sendingRef.current = true
         setSending(true)
         try {
             const res = await fetch("/api/inbox/send", {
@@ -72,7 +75,12 @@ export function ChatWindow({ conversationId, recipientId, recipientName, userId,
                 })
             })
 
-            if (res.ok) {
+            if (!res.ok) {
+                const result = await res.json().catch(() => null)
+                toast.error(result?.error || "Could not confirm the reply.", res.status === 401 ? {
+                    action: { label: "Reconnect Instagram", onClick: () => { window.location.href = "/api/instagram/login" } },
+                } : undefined)
+            } else {
                 setInputText("")
                 // Optimistic update
                 const newMsg: Message = {
@@ -87,9 +95,10 @@ export function ChatWindow({ conversationId, recipientId, recipientName, userId,
                 }
                 setMessages(prev => [...prev, newMsg])
             }
-        } catch (e) {
-            console.error("Send failed", e)
+        } catch {
+            toast.error("Could not confirm the reply. Check the recipient conversation before sending again.")
         } finally {
+            sendingRef.current = false
             setSending(false)
             setIsAutomationOpen(false)
         }

@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { automationPostIds } from "@/lib/automation-posts"
 import { parseContent } from "@/lib/automation-matching"
-import { COMMENT_OWNER_FIELDS, deliverCommentAutomation, getCommentDeliveries } from "@/lib/comment-automation"
+import { COMMENT_OWNER_FIELDS, commentOwnerToken, deliverCommentAutomation, getCommentDeliveries } from "@/lib/comment-automation"
 import { findRecoveryComments, getCommentAutomations } from "@/lib/comment-recovery"
 import { getInstagramSession } from "@/lib/instagram-session"
 import { getSupabaseServerClient } from "@/lib/supabase-server"
@@ -14,7 +14,7 @@ async function loadComments(userId: string, ruleId: unknown, postId: unknown) {
   if (!rule || parseContent(rule.response_content).reply_mode === "public_only") return null
   const { data: owner, error } = await db.from("users").select(COMMENT_OWNER_FIELDS).eq("id", userId).single()
   if (error) throw error
-  if (!owner?.access_token) return null
+  if (!owner || !commentOwnerToken(owner)) return { needsReconnect: true } as const
   const comments = (await findRecoveryComments(owner, rules, postId, { historical: true }))
     .filter((candidate) => candidate.rule.id === rule.id)
     .map((candidate) => candidate.comment)
@@ -26,11 +26,12 @@ function unauthorized() {
 }
 
 export async function GET(request: NextRequest) {
-  const userId = getInstagramSession(request)
+  const userId = await getInstagramSession(request)
   if (!userId) return unauthorized()
   try {
     const context = await loadComments(userId, request.nextUrl.searchParams.get("ruleId"), request.nextUrl.searchParams.get("postId"))
     if (!context) return NextResponse.json({ error: "Active keyword automation or post not found." }, { status: 404 })
+    if ("needsReconnect" in context) return NextResponse.json({ error: "Reconnect Instagram to review comments." }, { status: 401 })
     const deliveries = await getCommentDeliveries(context.db, userId, context.comments.map((comment) => comment.id))
     return NextResponse.json({
       comments: context.comments.filter((comment) => !deliveries.get(comment.id)?.private).map((comment) => ({
@@ -44,7 +45,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const userId = getInstagramSession(request)
+  const userId = await getInstagramSession(request)
   if (!userId) return unauthorized()
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
     return NextResponse.json({ error: "Expected a JSON request." }, { status: 415 })
@@ -56,8 +57,10 @@ export async function POST(request: NextRequest) {
 
   try {
     const context = await loadComments(userId, body.ruleId, body.postId)
+    if (context && "needsReconnect" in context) return NextResponse.json({ error: "Reconnect Instagram to reply." }, { status: 401 })
     const comment = context?.comments.find((comment) => comment.id === body.commentId)
     if (!context || !comment) return NextResponse.json({ error: "That comment is no longer eligible for this automation." }, { status: 404 })
+    if (context.owner.sending_paused) return NextResponse.json({ error: "Sending is paused. Resume it in Settings." }, { status: 409 })
 
     const result = await deliverCommentAutomation(context.db, context.owner, context.rule, comment, { privateOnly: true, recovering: true })
     if (result.private === "sent") return NextResponse.json({ success: true })

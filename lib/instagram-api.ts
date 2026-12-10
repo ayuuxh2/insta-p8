@@ -1,4 +1,13 @@
+import { decryptInstagramToken } from "./instagram-credentials"
+import { getSupabaseAdmin } from "./supabase-admin"
+
 const GRAPH = "https://graph.instagram.com/v24.0"
+
+export interface InstagramSender {
+  ownerId: string
+  connectionId: string
+  ruleId?: string
+}
 
 export interface IGButton {
   type: "web_url" | "postback"
@@ -23,27 +32,62 @@ export interface SendResult {
   ok: boolean
   id?: string
   status?: number
-  error?: any
+  error?: { code?: number }
+  reason?: "reconnect" | "paused" | "limited" | "inactive" | "unavailable" | "rejected" | "uncertain"
 }
 
-async function post(path: string, token: string, body: any): Promise<SendResult> {
-  try {
-    const res = await fetch(`${GRAPH}/${path}?access_token=${encodeURIComponent(token)}`, {
-      method: "POST",
-      signal: AbortSignal.timeout(15000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    })
-    const json = await res.json()
-    if (!res.ok || json.error) {
-      console.error(`[ig-api] ${path} failed:`, JSON.stringify(json.error))
-      return { ok: false, status: res.status, error: json.error || `HTTP ${res.status}` }
+async function post(path: string, sender: InstagramSender, body: unknown): Promise<SendResult> {
+  const db = getSupabaseAdmin()
+  const payload = JSON.stringify(body)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { data, error } = await db.rpc("reserve_instagram_send", {
+      p_owner_id: sender.ownerId, p_connection_id: sender.connectionId, p_rule_id: sender.ruleId ?? null,
+    }).single<{ status: "allowed" | "reconnect" | "paused" | "limited" | "inactive"; credential: string | null }>()
+    if (error || !data) return { ok: false, reason: "unavailable" }
+    if (data.status !== "allowed") return { ok: false, reason: data.status }
+    const token = decryptInstagramToken(data.credential, sender.ownerId, sender.connectionId)
+    if (!token) return { ok: false, reason: "reconnect" }
+
+    let response: Response
+    let json
+    try {
+      response = await fetch(`${GRAPH}/${path}`, {
+        method: "POST",
+        signal: AbortSignal.timeout(8_000),
+        redirect: "error",
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: payload,
+      })
+      json = await response.json()
+    } catch {
+      return { ok: false, reason: "uncertain" }
     }
-    return { ok: true, id: json.id || json.message_id }
-  } catch (e) {
-    console.error(`[ig-api] ${path} network error:`, e)
-    return { ok: false, error: e }
+    if (response.ok && json && !json.error) {
+      const id = json.message_id || json.id
+      if (id || (body && typeof body === "object" && "sender_action" in body)) return { ok: true, id }
+      return { ok: false, reason: "uncertain" }
+    }
+    const code = typeof json?.error?.code === "number" ? json.error.code : undefined
+    if (code === 190 && response.status < 500) {
+      await db.from("users").update({ token_expires_at: new Date().toISOString() })
+        .eq("id", sender.ownerId).eq("connection_id", sender.connectionId)
+      return { ok: false, reason: "reconnect" }
+    }
+    // A structured Meta rate-limit rejection is safe to retry. Timeouts, unparseable
+    // responses and upstream errors can follow an accepted send and are terminal.
+    if (!response.ok && response.status < 500 && code !== undefined && [4, 17, 32, 613].includes(code)) {
+      if (attempt === 0) {
+        await sleep(1000)
+        continue
+      }
+      return { ok: false, reason: "limited", status: response.status }
+    }
+    return response.status >= 500 || response.ok
+      ? { ok: false, reason: "uncertain", status: response.status }
+      : { ok: false, reason: "rejected", status: response.status, error: { code } }
   }
+  return { ok: false, reason: "limited" }
 }
 
 export function buildCardAttachment(card: IGCard) {
@@ -97,7 +141,7 @@ export function buildFollowGateCard(params: {
 }
 
 export async function sendTextDM(
-  token: string,
+  sender: InstagramSender,
   recipient: { id?: string; comment_id?: string },
   text: string,
   quickReplies?: QuickReply[],
@@ -110,19 +154,23 @@ export async function sendTextDM(
       payload: q.payload,
     }))
   }
-  return post("me/messages", token, { recipient, message })
+  return post("me/messages", sender, { recipient, message })
+}
+
+export function sendAttachmentDM(sender: InstagramSender, recipientId: string, attachment: object) {
+  return post("me/messages", sender, { recipient: { id: recipientId }, message: { attachment } })
 }
 
 export async function sendCardDM(
-  token: string,
+  sender: InstagramSender,
   recipient: { id?: string; comment_id?: string },
   card: IGCard,
 ): Promise<SendResult> {
-  return post("me/messages", token, { recipient, message: buildCardAttachment(card) })
+  return post("me/messages", sender, { recipient, message: buildCardAttachment(card) })
 }
 
 export async function sendButtonDM(
-  token: string,
+  sender: InstagramSender,
   recipient: { id?: string; comment_id?: string },
   text: string,
   buttons: IGButton[],
@@ -143,10 +191,10 @@ export async function sendButtonDM(
   }).slice(0, 3)
 
   if (!text.trim() || !templateButtons.length || (!recipient.id && !recipient.comment_id)) {
-    return { ok: false, error: "A button message requires a recipient, text, and at least one valid button" }
+    return { ok: false, reason: "rejected" }
   }
 
-  return post("me/messages", token, {
+  return post("me/messages", sender, {
     recipient,
     message: {
       attachment: {
@@ -158,59 +206,52 @@ export async function sendButtonDM(
 }
 
 export async function sendMediaDM(
-  token: string,
+  sender: InstagramSender,
   recipient: { id?: string; comment_id?: string },
   mediaType: "image" | "video" | "audio",
   url: string,
 ): Promise<SendResult> {
-  return post("me/messages", token, {
+  return post("me/messages", sender, {
     recipient,
     message: { attachment: { type: mediaType, payload: { url } } },
   })
 }
 
 export async function sendSenderAction(
-  token: string,
+  sender: InstagramSender,
   recipientId: string,
   action: "typing_on" | "typing_off" | "mark_seen",
 ): Promise<SendResult> {
-  return post("me/messages", token, { recipient: { id: recipientId }, sender_action: action })
+  return post("me/messages", sender, { recipient: { id: recipientId }, sender_action: action })
 }
 
 export async function sendMessageReaction(
-  token: string,
+  sender: InstagramSender,
   recipientId: string,
   messageId: string,
   reaction = "love",
 ): Promise<SendResult> {
-  return post("me/messages", token, {
+  return post("me/messages", sender, {
     recipient: { id: recipientId },
     sender_action: "react",
     payload: { message_id: messageId, reaction },
   })
 }
 
-export async function replyToComment(token: string, commentId: string, message: string): Promise<SendResult> {
-  return post(`${commentId}/replies`, token, { message })
+export async function replyToComment(sender: InstagramSender, commentId: string, message: string): Promise<SendResult> {
+  return post(`${encodeURIComponent(commentId)}/replies`, sender, { message })
 }
 
 export async function fetchProfile(token: string, igUserId: string): Promise<{ username?: string; name?: string } | null> {
   try {
-    const res = await fetch(`${GRAPH}/${igUserId}?fields=username,name&access_token=${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(5000) })
+    const res = await fetch(`${GRAPH}/${encodeURIComponent(igUserId)}?fields=username,name`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000), redirect: "error", cache: "no-store",
+    })
     const json = await res.json()
     if (!res.ok || json.error) return null
     return json
   } catch {
     return null
-  }
-}
-
-export async function verifyIdOwnership(token: string, id: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${GRAPH}/${id}?fields=id&access_token=${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(5000) })
-    return res.ok
-  } catch {
-    return false
   }
 }
 

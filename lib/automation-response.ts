@@ -1,8 +1,8 @@
-import { buildFollowGateCard, sendButtonDM, sendCardDM, sendMediaDM, sendSenderAction, sendTextDM, sleep } from "./instagram-api"
+import { buildFollowGateCard, sendButtonDM, sendCardDM, sendMediaDM, sendSenderAction, sendTextDM, sleep, type InstagramSender, type SendResult } from "./instagram-api"
 import type { ResponseContent } from "./types"
 
 export async function sendFollowGate(
-  token: string,
+  sender: InstagramSender,
   recipient: { id?: string; comment_id?: string },
   content: ResponseContent,
   params: Parameters<typeof buildFollowGateCard>[0],
@@ -19,12 +19,12 @@ export async function sendFollowGate(
     showLink: content.gate_show_follow_link,
   })
   if (text) {
-    const result = await sendButtonDM(token, recipient, text, card.buttons)
+    const result = await sendButtonDM(sender, recipient, text, card.buttons)
     // A rejected template can fall back to the generic card without resending an accepted DM.
     if (result.ok || result.error?.code !== 100) return result
     card.subtitle = text.slice(0, 80)
   }
-  return sendCardDM(token, recipient, card)
+  return sendCardDM(sender, recipient, card)
 }
 
 // ============================================================
@@ -32,15 +32,15 @@ export async function sendFollowGate(
 // replies, typing indicators, and human-like delays.
 // ============================================================
 export async function sendAutomationResponse(
-  token: string,
+  sender: InstagramSender,
   recipient: { id?: string; comment_id?: string },
   content: any,
   opts: { skipTyping?: boolean; skipDelay?: boolean } = {},
-) {
+): Promise<SendResult> {
   const delaySeconds = Number(content.delay_seconds) || 0
   const useTyping = content.typing_indicator === true && recipient.id && !opts.skipTyping
 
-  if (useTyping) await sendSenderAction(token, recipient.id!, "typing_on")
+  if (useTyping) await sendSenderAction(sender, recipient.id!, "typing_on")
   if (delaySeconds > 0 && !opts.skipDelay) await sleep(delaySeconds * 1000)
 
   const quickReplies = Array.isArray(content.quick_replies)
@@ -51,24 +51,24 @@ export async function sendAutomationResponse(
 
   let result
   if (content.media?.url) {
-    result = await sendMediaDM(token, recipient, content.media.type || "image", content.media.url)
+    result = await sendMediaDM(sender, recipient, content.media.type || "image", content.media.url)
     if (result.ok && content.message && recipient.id) {
-      result = await sendTextDM(token, recipient, content.message, quickReplies)
+      result = await sendTextDM(sender, recipient, content.message, quickReplies)
     }
   } else if (typeof content.text_buttons?.text === "string") {
     const { text, buttons } = content.text_buttons
     result = Array.isArray(buttons) && buttons.length
-      ? await sendButtonDM(token, recipient, text, buttons)
-      : await sendTextDM(token, recipient, text)
+      ? await sendButtonDM(sender, recipient, text, buttons)
+      : await sendTextDM(sender, recipient, text)
   } else if (content.card) {
-    result = await sendCardDM(token, recipient, content.card)
+    result = await sendCardDM(sender, recipient, content.card)
   } else if (content.message) {
-    result = await sendTextDM(token, recipient, content.message, quickReplies)
+    result = await sendTextDM(sender, recipient, content.message, quickReplies)
   } else {
-    result = { ok: false, error: "empty content" }
+    result = { ok: false, reason: "rejected" } satisfies SendResult
   }
 
-  if (useTyping) await sendSenderAction(token, recipient.id!, "typing_off")
+  if (useTyping) await sendSenderAction(sender, recipient.id!, "typing_off")
   return result
 }
 
@@ -88,6 +88,7 @@ export async function verifyFollowStatus(igScopedId: string, pageAccessToken: st
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${pageAccessToken}` },
       cache: "no-store",
+      redirect: "error",
       signal: AbortSignal.timeout(5000),
     })
     const data = await response.json().catch(() => null)
@@ -101,8 +102,8 @@ export async function verifyFollowStatus(igScopedId: string, pageAccessToken: st
       return { follows: null, error: 'auth' }
     }
     return { follows: data.is_user_follow_business }
-  } catch (error) {
-    console.warn("[webhook] Follow status request failed", error)
+  } catch {
+    console.warn("[webhook] Follow status request failed")
     return { follows: null, error: 'transient' }
   }
 }

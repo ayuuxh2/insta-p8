@@ -1,10 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server"
+import { getInstagramSession } from "@/lib/instagram-session"
 import { getSupabaseServerClient } from "@/lib/supabase-server"
 
 export async function GET(request: NextRequest) {
     try {
-        const userId = request.nextUrl.searchParams.get("userId")
-        if (!userId) return NextResponse.json({ error: "Missing userId" }, { status: 400 })
+        const userId = await getInstagramSession(request)
+        if (!userId || request.nextUrl.searchParams.get("userId") !== userId) {
+            return NextResponse.json({ error: "Connect Instagram" }, { status: 401 })
+        }
 
         const supabase = await getSupabaseServerClient()
 

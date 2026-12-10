@@ -14,7 +14,7 @@ function readJson(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
-    const userId = getInstagramSession(request)
+    const userId = await getInstagramSession(request)
     if (!userId || request.nextUrl.searchParams.get("userId") !== userId) return unauthorized()
 
     const supabase = await getSupabaseServerClient()
@@ -36,7 +36,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const owner = getInstagramSession(request)
+  const owner = await getInstagramSession(request)
   if (!owner) return unauthorized()
   try {
     const body = await readJson(request)
@@ -93,7 +93,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const owner = getInstagramSession(request)
+  const owner = await getInstagramSession(request)
   if (!owner) return unauthorized()
   try {
     const id = request.nextUrl.searchParams.get("id")
@@ -109,7 +109,7 @@ export async function DELETE(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
-  const owner = getInstagramSession(request)
+  const owner = await getInstagramSession(request)
   if (!owner) return unauthorized()
   try {
     const body = await readJson(request)
@@ -164,7 +164,7 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const owner = getInstagramSession(request)
+  const owner = await getInstagramSession(request)
   if (!owner) return unauthorized()
   try {
     const body = await readJson(request)

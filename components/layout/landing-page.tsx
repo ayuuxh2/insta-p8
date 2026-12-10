@@ -1,8 +1,7 @@
 "use client"
 
-import { useRouter } from "next/navigation"
 import Image from "next/image"
-import { ArrowUpRight, AtSign, Check, ChevronRight, Github, Inbox, Instagram, MessageCircle, Send, Sparkles, Terminal, Zap } from "lucide-react"
+import { ArrowUpRight, AtSign, Check, ChevronRight, Github, Inbox, Instagram, MessageCircle, Send, Sparkles, Zap } from "lucide-react"
 import styles from "./landing-page.module.css"
 
 const GITHUB_URL = "https://github.com/ayuuxh2/insta-p8"
@@ -14,18 +13,9 @@ const features = [
   { icon: AtSign, text: "Start conversations from story mentions, reactions, and replies. Catch the moments that matter.", label: "STORY TRIGGERS" },
 ]
 
-export function LandingPage() {
-  const router = useRouter()
+export function LandingPage({ loginFailed = false }: { loginFailed?: boolean }) {
   const handleLogin = () => {
-    window.location.href = `https://www.instagram.com/oauth/authorize?enable_fb_login=0&force_authentication=1&client_id=${process.env.NEXT_PUBLIC_INSTAGRAM_APP_ID}&redirect_uri=${process.env.NEXT_PUBLIC_INSTAGRAM_REDIRECT_URI}&response_type=code&scope=instagram_business_basic%2Cinstagram_business_manage_messages%2Cinstagram_business_manage_comments`
-  }
-  const handleTestLogin = async () => {
-    const response = await fetch("/api/instagram/test-login", { method: "POST" })
-    if (!response.ok) return
-    const { userId, username } = await response.json()
-    localStorage.setItem("ig_user_id", userId)
-    localStorage.setItem("ig_username", username)
-    router.push("/dashboard")
+    window.location.href = "/api/instagram/login"
   }
   return (
     <div className={styles.page}>
@@ -41,7 +31,7 @@ export function LandingPage() {
             <p className={styles.intro}>Automate Instagram replies, turn comments into DMs, and manage conversations in one place.</p>
             <div className={styles.ctas}><button className={styles.primary} onClick={handleLogin}><Instagram size={19} /> Connect Instagram <ArrowUpRight size={18} /></button><a className={styles.secondary} href={GITHUB_URL} target="_blank" rel="noreferrer">Explore the code <ChevronRight size={16} /></a></div>
             <div className={styles.assurances}><span><Check size={14} /> Self-hosted</span><span><Check size={14} /> No subscription</span><span><Check size={14} /> Your data, yours</span></div>
-            {process.env.NODE_ENV === "development" && <button className={styles.devLogin} onClick={handleTestLogin}><Terminal size={13} /> Dev Login <ArrowUpRight size={12} /></button>}
+            {loginFailed && <p role="alert" className={styles.intro}>Instagram could not connect. Try connecting again.</p>}
           </div>
           <div className={styles.visual} aria-label="Example: tzlkww comments and receives an automatic reply">
             <div className={styles.chatHeader}>

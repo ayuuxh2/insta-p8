@@ -26,7 +26,9 @@ export async function POST(request: NextRequest) {
   const tick = Math.floor(now / (5 * 60 * 1000))
   const report = { checkedPosts: 0, attempted: 0, privateReplies: 0, publicReplies: 0, failures: 0, rateLimited: 0 }
   const { data: owners, error } = await db.from("users").select(COMMENT_OWNER_FIELDS)
-    .not("access_token", "is", null).order("id").limit(1000)
+    .not("connection_id", "is", null).not("access_token", "is", null)
+    .eq("sending_paused", false).gt("token_expires_at", new Date(now).toISOString())
+    .order("id").limit(1000)
   if (error) {
     console.error("[comment sweep] Could not load accounts", error)
     return NextResponse.json({ error: "Could not load Instagram accounts" }, { status: 503 })
