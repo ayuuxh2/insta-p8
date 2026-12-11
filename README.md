@@ -416,6 +416,35 @@ https://your-domain.com/api/instagram/webhook
 
 ---
 
+## Deploy on Floo
+
+[Floo](https://getfloo.com) runs production web apps for your agent, with hosting, secrets/env, logs, and scheduled jobs managed through its MCP server and API. You can host this Next.js app on Floo instead of Vercel, with no code changes.
+
+Supabase stays as-is: this app is coupled to Supabase Postgres, RLS policies, the service-role client, and Supabase Storage, so keep your Supabase project and run `schema.sql` exactly as in the Quick Start above. Floo replaces only the hosting layer.
+
+1. Fork or clone this repository
+2. Create a Floo app for it, either at [getfloo.com](https://getfloo.com) or by connecting your agent to the Floo MCP server (`https://api.getfloo.com/mcp`, Streamable HTTP, `Authorization: Bearer <FLOO_KEY>`) and asking it to deploy this repo. Floo builds with `npm run build` and serves with `npm start`, the scripts already in `package.json`
+3. Add the same environment variables from the [Environment Variables](#-environment-variables) table above (see also `.env.example`) as Floo secrets/env, including the Supabase and Instagram values
+4. Set `NEXT_PUBLIC_INSTAGRAM_REDIRECT_URI` to your Floo app's URL and add that exact value to the OAuth redirect URIs in the Meta Developer Console:
+
+```txt
+https://your-floo-domain/api/instagram/callback
+```
+
+5. Set your webhook callback URL in the Meta Developer Console:
+
+```txt
+https://your-floo-domain/api/instagram/webhook
+```
+
+6. Deploy
+7. Connect your Instagram Business/Creator account
+8. Create your first automation
+
+For scheduled missed-comment recovery (below), set `CRON_SECRET` in your Floo env and either keep the included GitHub Actions workflow with `COMMENT_SWEEP_URL` pointing at your Floo app, or schedule a Floo job to `POST /api/cron/sweep-comments` with `Authorization: Bearer <CRON_SECRET>` every five minutes.
+
+---
+
 ### Recover missed comment replies
 
 For an active keyword automation on selected posts or reels, open **Review past comments** to view eligible comments from the last seven days and send individual private replies. Existing dashboard sessions need one fresh Instagram sign-in after the update so the server can verify account ownership.
