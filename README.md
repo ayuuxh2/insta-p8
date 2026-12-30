@@ -38,7 +38,7 @@
 
 ## 🎬 Step-by-Step Video Setup Guide
 
-Get your self-hosted Instagram automation platform live in under 18 minutes! Follow this step-by-step video tutorial to fork, configure, and deploy the application.
+The video walks through the provider dashboards. Use the [Quick Start](#-quick-start-self-host) for the current setup commands.
 
 <p align="center">
   <a href="https://youtu.be/kIMQe__d37I" target="_blank">
@@ -248,10 +248,9 @@ components/dashboard             Dashboard and automations UI
 components/inbox                 Live inbox UI
 lib/supabase-server.ts           Supabase server client (RLS-aware)
 lib/supabase-admin.ts            Service-role client (bypasses RLS)
-lib/supabase-migrate.ts          Runtime migration runner
 lib/unlock-tracking.ts           3-attempt gate-cap counter (RPC-backed)
 lib/instagram-api.ts             sendCardDM, sendTextDM, buildFollowGateCard, etc.
-schema.sql                       Canonical database schema (run in SQL editor)
+schema.sql                       Base schema used by the fresh-install setup command
 db                               Legacy schema fragment (see schema.sql)
 scripts/                         Legacy per-feature SQL migrations
 ```
@@ -260,97 +259,30 @@ scripts/                         Legacy per-feature SQL migrations
 
 ## ⚡ Quick Start: Self Host
 
-### 1. Clone the repo
+Use Node.js 22 or newer, an empty Supabase project, and a Meta Developer app configured for **Instagram API with Instagram Login**. Connect an Instagram Business or Creator account with access to that Meta app.
 
 ```bash
 git clone https://github.com/ayuuxh2/insta-p8.git
 cd insta-p8
+npm ci
+npm run setup
 ```
 
-### 2. Install dependencies
-
-```bash
-npm install
-```
-
-You can also use Bun or pnpm if that is your preferred package manager.
-
-### 3. Create a Supabase project
-
-- Create a new project on Supabase
-- Copy your project URL
-- Copy anon key
-- Copy service role key
-
-#### 3a. Apply the database schema
-
-For a new project, run [schema.sql](schema.sql) followed by [09-p0-security.sql](scripts/09-p0-security.sql) in the Supabase SQL editor. For an existing deployment, follow the [P0 migration and release gate](P0_RELEASE.md).
-
-#### 3b. Schedule the hourly cleanup (recommended)
-
-The follower-gate cap records unlock attempts in `public.unlock_attempts`. Schedule an hourly cleanup for rows older than 24 hours.
-
-1. Open **Database → Extensions** in the Supabase dashboard
-2. Enable `pg_cron`
-3. Run this SQL once in the SQL editor:
-
-```sql
-SELECT cron.schedule('purge-unlock-attempts', '0 * * * *',
-  $$DELETE FROM public.unlock_attempts WHERE updated_at < NOW() - INTERVAL '24 hours'$$);
-```
-
-To manually purge right now:
-
-```sql
-DELETE FROM public.unlock_attempts WHERE updated_at < NOW() - INTERVAL '24 hours';
-```
-
-#### 3c. Verify the install
-
-Run [check-p0-database.sql](scripts/check-p0-database.sql) in the isolated staging database to verify RLS, account isolation, and deletion.
-
-### 4. Create a Meta / Instagram app
-
-You need an Instagram Business or Creator account and a Meta Developer app configured for Instagram Login and webhooks.
-
-Required Instagram scopes used by the app:
-
-```txt
-instagram_business_basic
-instagram_business_manage_messages
-instagram_business_manage_comments
-```
-
-### 5. Configure environment variables
-
-Create `.env.local`:
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-
-INSTAGRAM_APP_ID=your_instagram_app_id
-INSTAGRAM_APP_SECRET=your_instagram_app_secret
-INSTAGRAM_TOKEN_ENCRYPTION_KEY=your_64_hex_digit_key
-NEXT_PUBLIC_INSTAGRAM_REDIRECT_URI=http://localhost:3000/api/instagram/callback
-INSTAGRAM_WEBHOOK_VERIFY_TOKEN=choose_a_strong_verify_token
-
-GATEWAY_SECRET=your_ai_gateway_secret
-API_SECRET_KEY=your_internal_hook_secret
-```
-
-### 6. Run locally
+1. Enter the URL where the app will run, your Supabase project URL and server key, and the Instagram app ID and secret from Meta’s Instagram product settings. Setup creates `.env.local` with the generated secrets and prints the exact URLs to register in Meta. Use your public HTTPS URL for a deployment that will receive webhooks.
+2. Open `build/setup/database.sql`, paste it into your new project’s **SQL Editor**, and run it once. The file installs the base schema and security migration in one transaction.
+3. Run `npm run setup:check` to check your environment values and Supabase access. Start locally with the command below, or follow [Deploy to Vercel](#-deploy-to-vercel) for Instagram testing over public HTTPS.
 
 ```bash
 npm run dev
 ```
 
-Open:
+The default local URL is `http://localhost:3000`. If you already have `.env.local`, setup keeps your saved credentials and keys. For upgrades, follow the [P0 migration guide](P0_RELEASE.md). For manual setup or optional database maintenance, see [Supabase setup](SUPABASE_SETUP.md).
 
-```txt
-http://localhost:3000
-```
+### Configure Meta and test
+
+1. In the Meta app’s Instagram settings, register the **OAuth redirect URI** printed by setup. The requested permissions are `instagram_business_basic`, `instagram_business_manage_messages`, and `instagram_business_manage_comments`.
+2. Once the public deployment is reachable, enter the printed **Webhook callback** and copy `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` from `.env.local`. Enable the `messages`, `messaging_postbacks`, and `comments` fields, and subscribe the connected Instagram account to webhook events in Meta. Register the printed **Data deletion URL** in the app’s data-deletion settings.
+3. If the Meta app is in development mode, make sure the Instagram account has the required tester access and any invitation is accepted. Open the deployment, select **Connect Instagram**, create a keyword automation, and send a test DM from another account allowed to test the app.
 
 ---
 
@@ -359,35 +291,26 @@ http://localhost:3000
 | Variable | Required | Description |
 |---|---:|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | ✅ | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | ✅ | Supabase anon/public key |
-| `SUPABASE_SERVICE_ROLE_KEY` | ✅ | Supabase service role key for API routes |
+| `SUPABASE_SERVICE_ROLE_KEY` | ✅ | Server-only Supabase secret or legacy `service_role` key |
 | `INSTAGRAM_APP_ID` | ✅ | Server-side Instagram app ID |
 | `INSTAGRAM_APP_SECRET` | ✅ | Instagram app secret for token exchange |
 | `INSTAGRAM_TOKEN_ENCRYPTION_KEY` | ✅ | Server-only 32-byte encryption key, encoded as 64 hex characters |
 | `NEXT_PUBLIC_INSTAGRAM_REDIRECT_URI` | ✅ | OAuth redirect URI |
 | `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` | ✅ | Webhook verification token |
-| `GATEWAY_SECRET` | Optional | Secret used for AI gateway/proxy calls |
-| `API_SECRET_KEY` | Optional | Internal API secret for publishing hooks |
+| `META_APP_SECRET` | Optional | Parent Meta app secret if Meta signs webhook deliveries with it |
+| `GROQ_API_KEY` or `OPENAI_API_KEY` | Optional | Default AI auto-reply provider credential |
+| `AI_BASE_URL` and `AI_MODEL` | Optional | Server-configured AI endpoint and model |
+| `CRON_SECRET` | Optional | Shared secret for scheduled missed-comment recovery |
 
-**Security note:** never expose `SUPABASE_SERVICE_ROLE_KEY`, `INSTAGRAM_APP_SECRET`, user access tokens, or `API_SECRET_KEY` in client-side code.
+Keep `.env.local` private and import it through the deployment’s environment settings. Keep the same `INSTAGRAM_TOKEN_ENCRYPTION_KEY` across redeployments of the same instance.
 
 ---
 
 ## ▲ Deploy to Vercel
 
-1. Fork this repository
-2. Import it into Vercel
-3. Add all environment variables
-4. Set the production redirect URI in Meta Developer Console
-5. Set your webhook callback URL:
-
-```txt
-https://your-domain.com/api/instagram/webhook
-```
-
-6. Deploy
-7. Connect your Instagram Business/Creator account
-8. Create your first automation
+1. Import your fork into Vercel and choose its production domain. Use that public HTTPS URL when running setup. If you already ran setup for localhost, update the callback URI in `.env.local` to match the production domain and rerun `npm run setup:check` to print the production URLs.
+2. Import the values from `.env.local` in Vercel’s **Environment Variables** settings and deploy. Ensure Meta can reach the production deployment’s callback URLs.
+3. Complete [Configure Meta and test](#configure-meta-and-test) using the production URLs.
 
 ---
 
@@ -421,7 +344,7 @@ Yes — InstaAuto is a free, open-source ManyChat alternative. You self-host it 
 
 ### How do I automate Instagram DMs for free?
 
-Deploy InstaAuto (about 18 minutes with the [video guide](https://youtu.be/kIMQe__d37I)), connect your Instagram professional account, and create a keyword rule — for example, auto-reply to every DM containing "price". Replies can be text, images, quick-reply chips, or button cards.
+Follow the [Quick Start](#-quick-start-self-host), connect your Instagram professional account, and create a keyword rule — for example, auto-reply to every DM containing "price". Replies can be text, images, quick-reply chips, or button cards.
 
 ### How does comment-to-DM automation work?
 
@@ -512,6 +435,8 @@ Good first issues:
 ## ❤️ Sponsors
 
 A huge thank you to our amazing sponsors for supporting this project!
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png) Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_f8a11740254ecdc4817e15f6a1bffa73>)
 
 - [@Divypratap93](https://github.com/Divypratap93) — $10 🇬🇧
 
