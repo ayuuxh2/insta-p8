@@ -43,18 +43,7 @@ Test this free Instagram auto-DM and comment-to-DM bot in production before depl
 
 ## Video Setup Guide
 
-Fork, configure your Meta app, and deploy your own self-hosted Instagram automation tool on Vercel + Supabase in under 18 minutes:
-
-<p align="center">
-  <a href="https://youtu.be/kIMQe__d37I" target="_blank">
-    <img src="https://img.youtube.com/vi/kIMQe__d37I/0.jpg" alt="InstaAuto Self-Hosted Instagram Automation Setup Tutorial" width="600" />
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://youtu.be/kIMQe__d37I" target="_blank"><strong>Watch the step-by-step setup tutorial on YouTube</strong></a>
-</p>
-
+ [Watch the 18-minute deployment guide on YouTube](https://youtu.be/kIMQe__d37I)
 ---
 
 ## Features
